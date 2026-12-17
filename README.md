@@ -18,20 +18,27 @@ SpecPilot turns requirement documents and source code into reviewed test cases a
 
 ## Quick start
 
-Needs Python 3.11 or later, Node 20 or later and Git.
+No Terminal commands needed. Download the code (green Code button, then Download ZIP), unzip it, and double-click the launcher:
+
+| System | Double-click |
+| --- | --- |
+| macOS | `SpecPilot.command` |
+| Windows | `SpecPilot.bat` |
+| Linux | `SpecPilot-Linux.sh` |
+
+The first run installs everything SpecPilot needs in the background (a private copy of Python, the packages and a test browser). This takes a few minutes and needs internet. Later runs start in seconds. When it is ready, SpecPilot opens in your browser at http://localhost:8000, and the demo insurance app runs on http://localhost:8001. Keep the launcher window open while you work. Close it to stop SpecPilot.
+
+Nothing is installed system-wide. The private Python, logs and your data live in `~/.specpilot` (on Windows `%USERPROFILE%\.specpilot`). Delete that folder to remove everything.
+
+First run on macOS: the Mac may say it cannot check the file for malicious software, because the launcher is not signed by Apple. Right-click `SpecPilot.command`, choose Open, then Open again. You only do this once.
+
+First run on Windows: if SmartScreen shows "Windows protected your PC", choose More info, then Run anyway.
+
+Other ways to run it:
 
 ```bash
-./start.sh --demo          # macOS or Linux
-.\start.ps1 -Demo          # Windows PowerShell
-```
-
-Open http://localhost:8000. The `--demo` flag also starts a small insurance app on http://localhost:8001 to try SpecPilot on.
-
-With Docker:
-
-```bash
-docker compose up --build                     # SpecPilot only
-docker compose --profile demo up --build      # SpecPilot and the demo app
+./start.sh --demo                             # from a terminal, macOS or Linux
+docker compose --profile demo up --build      # Docker, with the demo app
 ```
 
 ## Try it with the demo app
@@ -42,7 +49,7 @@ The demo app is a motor insurance quote form with sign-in. Its rating code has t
 2. Inputs:
    - Add requirement documents: `demo/docs/ABC_Motor_BRD.md`
    - Postman collection and environment: the two JSON files in `demo/docs`
-   - Dev repo: `file:///<full path>/demo/acme_motor`
+   - Dev repo: the `file://` URL that the launcher window prints (it points to `demo/acme_motor`)
    - Environment: name LOCAL, URL `http://localhost:8001`, kind test, OTP none. Set the test account to user `demo`, password `demo-pass-123`.
 3. Requirements: Generate from documents, select all, Approve.
 4. Code review: Review the dev code. Both planted bugs appear as calculation differences.

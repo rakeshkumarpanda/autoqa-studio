@@ -15,7 +15,7 @@ __pycache__/
 
 # Node
 node_modules/
-frontend/dist/
+# frontend/dist is committed so the launchers work without Node
 
 # OS and editors
 .DS_Store

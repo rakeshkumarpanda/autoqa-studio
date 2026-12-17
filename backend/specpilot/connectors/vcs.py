@@ -142,7 +142,10 @@ def clone(url: str, dest: Path, provider: str, token: str | None, branch: str = 
         shutil.rmtree(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     if local:
-        src = Path(url[len("file://"):])
+        raw = url[len("file://"):]
+        if re.match(r"^/[A-Za-z]:", raw):  # file:///C:/path on Windows
+            raw = raw[1:]
+        src = Path(raw)
         if src.is_dir() and not (src / ".git").exists():
             # A plain local folder (no Git history): copy it as it is.
             shutil.copytree(src, dest, ignore=shutil.ignore_patterns("__pycache__", "node_modules", ".venv"))
