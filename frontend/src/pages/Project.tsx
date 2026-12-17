@@ -1,4 +1,5 @@
-import { NavLink, Navigate, Route, Routes, useParams } from 'react-router-dom';
+import { NavLink, Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom';
+import { DeleteProjectButtons } from './DeleteProject';
 import { P, Project } from '../api';
 import { Badge, useData } from '../components';
 import Overview from './project/Overview';
@@ -36,6 +37,7 @@ const TABS: [string, string][] = [
 
 export default function ProjectPage() {
   const { id } = useParams();
+  const nav = useNavigate();
   const { data: project, error, reload } = useData<Project>(id ? P(id) : null, [id]);
   if (error) return <div className="error">{error}</div>;
   if (!project) return <div className="muted">Loading...</div>;
@@ -46,6 +48,8 @@ export default function ProjectPage() {
         <h1 style={{ margin: 0 }}>{project.name}</h1>
         <Badge value={project.app_type} />
         <Badge value={project.domain} />
+        <span className="spacer" />
+        <DeleteProjectButtons small project={project} onDone={(how) => (how === 'restored' ? reload() : nav('/', { replace: true }))} />
       </div>
       <div className="muted small" style={{ marginBottom: 12 }}>
         {[project.client, project.product, project.app_url].filter(Boolean).join(' · ')}

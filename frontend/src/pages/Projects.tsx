@@ -2,12 +2,22 @@ import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api, Project } from '../api';
 import { Badge, Card, Empty, ErrorText, Field, useData } from '../components';
+import { DeleteProjectButtons } from './DeleteProject';
 
 const STEPS = ['Project', 'Application', 'Review'];
 
 export default function ProjectsPage() {
   const { data: projects, reload } = useData<Project[]>('/api/projects');
   const [creating, setCreating] = useState(false);
+  const [showRemoved, setShowRemoved] = useState(false);
+  const [msg, setMsg] = useState('');
+  const { data: all, reload: reloadAll } = useData<Project[]>(showRemoved ? '/api/projects?include_archived=true' : null, [showRemoved]);
+  const removed = (all || []).filter((p) => p.settings?.archived);
+  const done = (name: string) => (how: string) => {
+    setMsg(how === 'deleted' ? `${name} was deleted permanently.` : how === 'archived' ? `${name} was removed from the dashboard.` : `${name} is back on the dashboard.`);
+    reload();
+    reloadAll();
+  };
   return (
     <>
       <div className="card-head">
@@ -16,6 +26,7 @@ export default function ProjectsPage() {
           New project
         </button>
       </div>
+      {msg && <div className="notice">{msg}</div>}
       {creating && <NewProject onCancel={() => setCreating(false)} onCreated={reload} />}
       {projects && projects.length === 0 && !creating && <Empty>No projects yet. Create one to start.</Empty>}
       <div className="grid3">
@@ -30,8 +41,28 @@ export default function ProjectsPage() {
               <Badge value={p.domain} />
             </div>
             {p.app_url && <div className="small muted" style={{ marginTop: 6 }}>{p.app_url}</div>}
+            <div className="row" style={{ marginTop: 10 }}>
+              <DeleteProjectButtons small project={p} onDone={done(p.name)} />
+            </div>
           </Card>
         ))}
+      </div>
+      <div style={{ marginTop: 16 }}>
+        <button className="link" onClick={() => setShowRemoved(!showRemoved)}>
+          {showRemoved ? 'Hide removed projects' : 'Show removed projects'}
+        </button>
+        {showRemoved && (
+          <Card title={`Removed projects (${removed.length})`}>
+            {removed.length === 0 && <p className="muted small">None.</p>}
+            {removed.map((p) => (
+              <div key={p.id} className="row" style={{ marginBottom: 6 }}>
+                <strong>{p.name}</strong>
+                <span className="spacer" />
+                <DeleteProjectButtons small project={p} onDone={done(p.name)} />
+              </div>
+            ))}
+          </Card>
+        )}
       </div>
     </>
   );

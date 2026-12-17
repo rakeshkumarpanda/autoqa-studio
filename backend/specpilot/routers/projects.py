@@ -57,8 +57,9 @@ class AccountIn(BaseModel):
 
 
 @router.get("")
-def list_projects(db: Session = Depends(get_db)):
-    return [to_dict(p) for p in db.scalars(select(Project).order_by(Project.id.desc()))]
+def list_projects(include_archived: bool = False, db: Session = Depends(get_db)):
+    out = [to_dict(p) for p in db.scalars(select(Project).order_by(Project.id.desc()))]
+    return out if include_archived else [p for p in out if not (p.get("settings") or {}).get("archived")]
 
 
 @router.post("")
@@ -90,19 +91,52 @@ def get_project(project_id: int, db: Session = Depends(get_db)):
 @router.put("/{project_id}")
 def update_project(project_id: int, body: ProjectIn, db: Session = Depends(get_db)):
     p = project_or_404(db, project_id)
+    keep = {k: v for k, v in (p.settings or {}).items() if k in ("archived", "login_flow")}
     for k, v in body.model_dump().items():
         setattr(p, k, v)
+    if keep and hasattr(p, "settings"):
+        p.settings = {**(p.settings or {}), **keep}
     record(db, "project_updated", p.id)
     db.commit()
     return to_dict(p)
 
 
+class ArchiveIn(BaseModel):
+    archived: bool = True
+
+
+@router.put("/{project_id}/archive")
+def archive_project(project_id: int, body: ArchiveIn, db: Session = Depends(get_db)):
+    """Remove a project from the dashboard (or bring it back). Nothing is deleted."""
+    p = project_or_404(db, project_id)
+    p.settings = {**(p.settings or {}), "archived": body.archived}
+    record(db, "project_archived" if body.archived else "project_restored", p.id)
+    db.commit()
+    return {"ok": True, "archived": body.archived}
+
+
 @router.delete("/{project_id}")
 def delete_project(project_id: int, db: Session = Depends(get_db)):
+    """Delete a project completely: its records, secrets, uploads, cloned repos, workspaces and screenshots."""
+    from .. import models as m
+
     p = project_or_404(db, project_id)
-    for d in p.documents:
-        Path(d.path).unlink(missing_ok=True)
+    name = p.name
+    run_ids = list(db.scalars(select(m.Run.id).where(m.Run.project_id == p.id)))
+    env_ids = list(db.scalars(select(m.Environment.id).where(m.Environment.project_id == p.id)))
+    if run_ids:
+        db.query(m.Result).filter(m.Result.run_id.in_(run_ids)).delete(synchronize_session=False)
+    if env_ids:
+        db.query(m.TestAccountRef).filter(m.TestAccountRef.environment_id.in_(env_ids)).delete(synchronize_session=False)
+        db.query(m.Secret).filter(m.Secret.environment_id.in_(env_ids)).delete(synchronize_session=False)
+    for model in (m.Run, m.Script, m.PageObject, m.FrameworkProfile, m.SuspectedDefect, m.TestCase, m.Requirement, m.RuntimePrompt,
+                  m.ReviewImport, m.AICallLog, m.Budget, m.TaskModelSetting, m.Job, m.Secret, m.Environment, m.Document, m.Repository, m.AuditEvent):
+        db.query(model).filter(model.project_id == p.id).delete(synchronize_session=False)
     db.delete(p)
+    for sub in ("uploads", "repos", "workspaces", "artifacts"):
+        shutil.rmtree(settings.data_dir / sub / f"project-{project_id}", ignore_errors=True)
+    shutil.rmtree(settings.data_dir / "workspaces" / f"pr-{project_id}", ignore_errors=True)
+    record(db, "project_deleted", None, deleted_project_id=project_id, name=name)
     db.commit()
     return {"ok": True}
 
