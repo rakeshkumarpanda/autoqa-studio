@@ -54,7 +54,7 @@ REQ="$APP_DIR/backend/requirements.txt"
 STAMP="$VENV/.installed-$(cksum <"$REQ" | cut -d' ' -f1)"
 if [ ! -f "$STAMP" ]; then
   say "Installing SpecPilot. The first run takes a few minutes."
-  [ -x "$VENV/bin/python" ] || "$UV" venv --python 3.12 "$VENV" >"$LOGS/install.log" 2>&1 || fail "could not set up Python."
+  [ -x "$VENV/bin/python" ] || "$UV" venv --python ">=3.11,<3.14" "$VENV" >"$LOGS/install.log" 2>&1 || fail "could not set up Python."
   VIRTUAL_ENV="$VENV" "$UV" pip install -r "$REQ" pytest pytest-playwright selenium requests python-dotenv >>"$LOGS/install.log" 2>&1 \
     || fail "could not install the packages."
   rm -f "$VENV"/.installed-*

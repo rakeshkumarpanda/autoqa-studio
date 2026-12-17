@@ -62,7 +62,7 @@ if (-not (Test-Path $Stamp)) {
   Say 'Installing SpecPilot. The first run takes a few minutes.'
   $log = Join-Path $Logs 'install.log'
   if (-not (Test-Path $Py)) {
-    & $Uv venv --python 3.12 $Venv *> $log
+    & $Uv venv --python '>=3.11,<3.14' $Venv *> $log
     if ($LASTEXITCODE -ne 0) { Fail 'could not set up Python.' }
   }
   $env:VIRTUAL_ENV = $Venv
