@@ -1,0 +1,3 @@
+"""SpecPilot: AI end-to-end QA workflow platform."""
+
+__version__ = "1.0.0"

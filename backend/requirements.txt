@@ -1,0 +1,19 @@
+fastapi>=0.115
+uvicorn[standard]>=0.32
+sqlalchemy>=2.0.36
+pydantic>=2.9
+python-multipart>=0.0.18
+httpx>=0.27
+cryptography>=43
+pyotp>=2.9
+jinja2>=3.1
+defusedxml>=0.7
+openpyxl>=3.1.5
+pdfplumber>=0.11
+python-docx>=1.1
+playwright>=1.49
+anthropic>=0.75
+# Optional: GitHub Copilot as an AI provider
+# github-copilot-sdk
+# Optional: PostgreSQL instead of SQLite
+# psycopg[binary]>=3.2

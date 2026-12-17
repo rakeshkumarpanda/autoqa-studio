@@ -1,0 +1,27 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Motor Quote - Acme Motor</title>
+<style>body{font-family:sans-serif;margin:40px}label{display:block;margin-top:12px}.error{color:#b00020}#result{margin-top:16px;font-weight:bold}</style></head>
+<body><h1>Get a motor quote</h1>
+<form id="quote-form" novalidate>
+<label for="driverAge">Driver age</label><input id="driverAge" name="driverAge" type="number" min="18" max="80" required data-testid="driver-age">
+<label for="vehicleValue">Vehicle value</label><input id="vehicleValue" name="vehicleValue" type="number" min="1000" max="200000" required data-testid="vehicle-value">
+<label for="coverType">Cover type</label><select id="coverType" name="coverType" data-testid="cover-type"><option value="">Choose</option><option>Comprehensive</option><option>Third Party</option></select>
+<label for="ncdYears">No claims discount years</label><input id="ncdYears" name="ncdYears" type="number" min="0" max="9" required data-testid="ncd-years">
+<label for="email">Email for the quote</label><input id="email" name="email" type="email" data-testid="email">
+<p><button type="submit" data-testid="calculate">Calculate premium</button> <button type="button" id="reset" data-testid="clear">Clear</button></p>
+</form>
+<div id="errors"></div><div id="result" data-testid="premium"></div>
+<script>
+const f = document.getElementById('quote-form');
+document.getElementById('reset').onclick = () => { f.reset(); document.getElementById('errors').innerHTML=''; document.getElementById('result').textContent=''; };
+f.onsubmit = async (e) => {
+  e.preventDefault();
+  const errs = document.getElementById('errors'); errs.innerHTML=''; document.getElementById('result').textContent='';
+  const body = { driverAge: f.driverAge.value, vehicleValue: f.vehicleValue.value, coverType: f.coverType.value, ncdYears: f.ncdYears.value };
+  const missing = Object.entries(body).filter(([k,v]) => v === '').map(([k]) => k);
+  if (missing.length) { errs.innerHTML = '<p role="alert" class="error">Please fill in: ' + missing.join(', ') + '</p>'; return; }
+  const r = await fetch('/api/quote', { method: 'POST', headers: {'content-type':'application/json'}, body: JSON.stringify(body) });
+  const j = await r.json();
+  if (!r.ok) { errs.innerHTML = '<p role="alert" class="error">' + j.error + '</p>'; return; }
+  document.getElementById('result').textContent = 'Total premium: ' + j.premium.total.toFixed(2);
+};
+</script></body></html>

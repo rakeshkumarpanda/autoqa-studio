@@ -1,0 +1,8 @@
+{"info":{"name":"Acme Motor API","schema":"https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+"item":[{"name":"Quotes","item":[
+ {"name":"Health","request":{"method":"GET","url":{"raw":"{{baseUrl}}/api/health"}},"event":[{"listen":"test","script":{"exec":["pm.test('ok', function(){ pm.response.to.have.status(200); });","pm.expect(pm.response.json()).to.have.property('status');"]}}]},
+ {"name":"Create quote","request":{"method":"POST","header":[{"key":"Content-Type","value":"application/json"},{"key":"Authorization","value":"Bearer {{apiToken}}"}],"url":{"raw":"{{baseUrl}}/api/quote"},"body":{"mode":"raw","raw":"{\"driverAge\": 30, \"vehicleValue\": 20000, \"coverType\": \"Comprehensive\", \"ncdYears\": 2}"}},
+  "event":[{"listen":"test","script":{"exec":["pm.test('created', function(){ pm.response.to.have.status(200); });","pm.expect(pm.response.json()).to.have.property('premium');","pm.expect(pm.response.responseTime).to.be.below(2000);"]}}]},
+ {"name":"Reject bad age","request":{"method":"POST","header":[{"key":"Content-Type","value":"application/json"},{"key":"Authorization","value":"Bearer {{apiToken}}"}],"url":{"raw":"{{baseUrl}}/api/quote"},"body":{"mode":"raw","raw":"{\"driverAge\": 15, \"vehicleValue\": 20000, \"coverType\": \"Comprehensive\", \"ncdYears\": 2}"}},
+  "event":[{"listen":"test","script":{"exec":["pm.test('400', function(){ pm.response.to.have.status(400); });"]}}]}
+]}]}

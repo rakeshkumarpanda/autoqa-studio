@@ -1,0 +1,353 @@
+import { useState } from 'react';
+import { api, P } from '../../api';
+import { Badge, Card, Empty, ErrorText, Field, JobStatus, UploadButton, useData, useJob } from '../../components';
+import type { TabProps } from '../Project';
+
+const TEMPLATE_COLUMNS = [
+  'TC ID', 'Requirement ID', 'Module', 'Feature', 'Scenario', 'Test Case Title', 'Test Type', 'Priority',
+  'Preconditions', 'Test Data', 'Steps', 'Expected Result', 'Automation Candidate', 'Status', 'Decision', 'Comments',
+];
+
+export default function Inputs(props: TabProps) {
+  return (
+    <>
+      <Documents {...props} />
+      <Repositories {...props} />
+      <Environments {...props} />
+      <TemplateMapping {...props} />
+    </>
+  );
+}
+
+function Documents({ project, reload }: TabProps) {
+  const { data: docs, reload: reloadDocs } = useData<any[]>(`${P(project.id)}/documents`);
+  const done = () => {
+    reloadDocs();
+    reload();
+  };
+  const del = async (id: number) => {
+    await api.del(`${P(project.id)}/documents/${id}`);
+    done();
+  };
+  const url = `${P(project.id)}/documents`;
+  return (
+    <Card
+      title="Documents"
+      actions={
+        <>
+          <UploadButton url={url} label="Add requirement documents" multiple extra={{ role: 'requirements' }} accept=".pdf,.docx,.xlsx,.md,.txt" onDone={done} />
+          <UploadButton url={url} label="Add rate table" multiple extra={{ role: 'rate_table' }} accept=".pdf,.docx,.xlsx,.md,.txt" onDone={done} />
+          {project.app_type !== 'web' && (
+            <>
+              <UploadButton url={url} label="Postman collection" multiple extra={{ role: 'postman' }} accept=".json" onDone={done} />
+              <UploadButton url={url} label="Postman environment" multiple extra={{ role: 'postman_env' }} accept=".json" onDone={done} />
+            </>
+          )}
+        </>
+      }
+    >
+      <p className="muted small">Supported: PDF, Word, Excel, Markdown and text. Postman secrets are masked on upload and never written into generated code.</p>
+      {docs && docs.filter((d) => d.role !== 'template').length === 0 && <Empty>No documents yet. Without documents, SpecPilot can derive requirements from the dev repo. Those are labelled DERIVED.</Empty>}
+      {docs && docs.filter((d) => d.role !== 'template').length > 0 && (
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>File</th>
+                <th>Role</th>
+                <th>Sections</th>
+                <th>First headings</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {docs
+                .filter((d) => d.role !== 'template')
+                .map((d) => (
+                  <tr key={d.id}>
+                    <td>{d.filename}</td>
+                    <td>
+                      <Badge value={d.role} />
+                    </td>
+                    <td>{d.section_count}</td>
+                    <td className="small muted">{d.preview.slice(0, 4).map((s: any) => s.heading).join(' · ')}</td>
+                    <td>
+                      <button className="link danger" onClick={() => del(d.id)}>
+                        Remove
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function Repositories({ project, reload }: TabProps) {
+  const base = `/api/vcs/projects/${project.id}/repos`;
+  const { data: repos, reload: reloadRepos } = useData<any[]>(base);
+  const { data: accounts } = useData<any[]>('/api/vcs/accounts');
+  const [f, setF] = useState({ role: 'dev', url: '', branch: '', account_id: '' });
+  const [err, setErr] = useState('');
+  const { job, track } = useJob(() => {
+    reloadRepos();
+    reload();
+  });
+  const add = async () => {
+    setErr('');
+    if (!/^(https|file):\/\//.test(f.url)) return setErr('Enter an https:// repository URL.');
+    try {
+      const r = await api.post(base, { role: f.role, url: f.url.trim(), branch: f.branch.trim(), account_id: f.account_id ? Number(f.account_id) : null });
+      setF({ ...f, url: '', branch: '' });
+      track(r.job_id);
+      reloadRepos();
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
+  return (
+    <Card title="Repositories">
+      <p className="muted small">The dev repo is read to derive requirements, review code and scope by client and product. The QA repo is your existing automation framework. Sign in to your Git provider under Git accounts first for private repos.</p>
+      <div className="row">
+        <select style={{ width: 120 }} value={f.role} onChange={(e) => setF({ ...f, role: e.target.value })} aria-label="Repository role">
+          <option value="dev">Dev repo</option>
+          <option value="qa">QA repo</option>
+        </select>
+        <input style={{ flex: 2, minWidth: 260 }} placeholder="https://github.com/org/repo.git" value={f.url} onChange={(e) => setF({ ...f, url: e.target.value })} aria-label="Repository URL" />
+        <input style={{ width: 140 }} placeholder="Branch (optional)" value={f.branch} onChange={(e) => setF({ ...f, branch: e.target.value })} aria-label="Branch" />
+        <select style={{ width: 200 }} value={f.account_id} onChange={(e) => setF({ ...f, account_id: e.target.value })} aria-label="Git account">
+          <option value="">No account (public repo)</option>
+          {accounts?.map((a) => (
+            <option key={a.id} value={a.id}>
+              {a.provider}: {a.username}
+            </option>
+          ))}
+        </select>
+        <button className="primary" onClick={add}>
+          Add and index
+        </button>
+      </div>
+      <ErrorText text={err} />
+      {job && <JobStatus job={job} />}
+      {repos?.map((r) => (
+        <RepoRow key={r.id} repo={r} projectId={project.id} onChange={() => { reloadRepos(); reload(); }} />
+      ))}
+    </Card>
+  );
+}
+
+function RepoRow({ repo, projectId, onChange }: { repo: any; projectId: number; onChange: () => void }) {
+  const s = repo.summary;
+  const clients: any[] = s.scope?.clients || [];
+  const products: any[] = s.scope?.products || [];
+  const [client, setClient] = useState(s.confirmed_scope?.client || '');
+  const [product, setProduct] = useState(s.confirmed_scope?.product || '');
+  const [msg, setMsg] = useState('');
+  const { job, track } = useJob(onChange);
+  const confirm = async () => {
+    const r = await api.put(`/api/vcs/projects/${projectId}/repos/${repo.id}/scope`, { client, product });
+    setMsg(`${r.files_in_scope} files in scope.`);
+    onChange();
+  };
+  return (
+    <div className="card" style={{ marginTop: 12 }}>
+      <div className="row">
+        <Badge value={repo.role} /> <strong>{repo.url}</strong> {repo.branch && <span className="chip">{repo.branch}</span>} <Badge value={repo.status} />
+        <span className="spacer" />
+        <button className="small" onClick={async () => track((await api.post(`/api/vcs/projects/${projectId}/repos/${repo.id}/reindex`)).job_id)}>
+          Index again
+        </button>
+      </div>
+      {job && <JobStatus job={job} />}
+      <div className="small muted" style={{ marginTop: 6 }}>
+        {s.files} files, {s.symbols} symbols. Languages: {Object.entries(s.languages || {}).map(([k, v]) => `${k} ${v}`).join(', ') || 'none yet'}
+      </div>
+      {repo.role === 'dev' && (clients.length > 0 || products.length > 0) && (
+        <div className="row" style={{ marginTop: 8 }}>
+          <span className="small">Confirm the scope for this project:</span>
+          <select style={{ width: 200 }} value={client} onChange={(e) => setClient(e.target.value)} aria-label="Client">
+            <option value="">All clients</option>
+            {clients.map((c) => (
+              <option key={c.name} value={c.name}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+          <select style={{ width: 200 }} value={product} onChange={(e) => setProduct(e.target.value)} aria-label="Product">
+            <option value="">All products</option>
+            {products.map((c) => (
+              <option key={c.name} value={c.name}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+          <button className="small" onClick={confirm}>
+            Confirm scope
+          </button>
+          {s.confirmed_scope && <Badge value="confirmed" />}
+          <span className="small ok">{msg}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Environments({ project, reload }: TabProps) {
+  const base = `${P(project.id)}/environments`;
+  const { data: envs, reload: reloadEnvs } = useData<any[]>(base);
+  const [f, setF] = useState({ name: 'QA', base_url: project.app_url ? new URL(project.app_url).origin : '', kind: 'qa', otp_method: 'manual', otp_wait_seconds: 180, max_login_attempts: 2, allow_irreversible: false });
+  const [err, setErr] = useState('');
+  const add = async () => {
+    setErr('');
+    try {
+      await api.post(base, f);
+      reloadEnvs();
+      reload();
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
+  return (
+    <Card title="Test environments (allowlist)">
+      <p className="muted small">Exploration and test runs only go to these addresses. Production hosts are refused. Logins stop after the set number of failed attempts. CAPTCHA is never bypassed.</p>
+      <div className="row">
+        <input style={{ width: 120 }} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} aria-label="Environment name" placeholder="Name" />
+        <input style={{ flex: 1, minWidth: 240 }} value={f.base_url} onChange={(e) => setF({ ...f, base_url: e.target.value })} aria-label="Base URL" placeholder="https://qa.example.com" />
+        <select style={{ width: 110 }} value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })} aria-label="Kind">
+          {['test', 'qa', 'staging', 'uat', 'dev'].map((k) => (
+            <option key={k}>{k}</option>
+          ))}
+        </select>
+        <select style={{ width: 150 }} value={f.otp_method} onChange={(e) => setF({ ...f, otp_method: e.target.value })} aria-label="OTP method">
+          <option value="manual">OTP: ask me</option>
+          <option value="totp">OTP: TOTP secret</option>
+          <option value="mailbox">OTP: test mailbox</option>
+          <option value="none">No OTP</option>
+        </select>
+        <label className="inline small">
+          <input type="checkbox" checked={f.allow_irreversible} onChange={(e) => setF({ ...f, allow_irreversible: e.target.checked })} /> Allow irreversible actions
+        </label>
+        <button className="primary" onClick={add}>
+          Add environment
+        </button>
+      </div>
+      <ErrorText text={err} />
+      {envs?.map((e) => (
+        <EnvRow key={e.id} env={e} projectId={project.id} onChange={reloadEnvs} />
+      ))}
+    </Card>
+  );
+}
+
+function EnvRow({ env, projectId, onChange }: { env: any; projectId: number; onChange: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [a, setA] = useState({ label: 'Test user', username: '', password: '', totp_secret: '' });
+  const [msg, setMsg] = useState('');
+  const save = async () => {
+    await api.put(`${P(projectId)}/environments/${env.id}/account`, a);
+    setA({ ...a, username: '', password: '', totp_secret: '' });
+    setMsg('Saved to the encrypted secret store.');
+    onChange();
+  };
+  const acct = env.account;
+  return (
+    <div className="card" style={{ marginTop: 12 }}>
+      <div className="row">
+        <strong>{env.name}</strong> <span>{env.base_url}</span> <Badge value={env.kind} /> <span className="chip">OTP {env.otp_method}</span>
+        <span className="small muted">
+          Account: {acct ? `${acct.label} (${[acct.username && 'username', acct.password && 'password', acct.totp && 'TOTP'].filter(Boolean).join(', ') || 'empty'})` : 'none, you will be asked at runtime'}
+        </span>
+        <span className="spacer" />
+        <button className="small" onClick={() => setOpen(!open)}>
+          {open ? 'Close' : 'Set test account'}
+        </button>
+        <button className="small danger" onClick={async () => { await api.del(`${P(projectId)}/environments/${env.id}`); onChange(); }}>
+          Remove
+        </button>
+      </div>
+      {open && (
+        <div className="grid3" style={{ marginTop: 10 }}>
+          <Field label="Label">
+            <input value={a.label} onChange={(e) => setA({ ...a, label: e.target.value })} />
+          </Field>
+          <Field label="Username">
+            <input autoComplete="off" value={a.username} onChange={(e) => setA({ ...a, username: e.target.value })} />
+          </Field>
+          <Field label="Password">
+            <input type="password" autoComplete="new-password" value={a.password} onChange={(e) => setA({ ...a, password: e.target.value })} />
+          </Field>
+          {env.otp_method === 'totp' && (
+            <Field label="TOTP secret" hint="The base32 secret from the authenticator setup. Codes are made at runtime.">
+              <input type="password" autoComplete="off" value={a.totp_secret} onChange={(e) => setA({ ...a, totp_secret: e.target.value })} />
+            </Field>
+          )}
+          <div className="row">
+            <button className="primary" onClick={save}>
+              Save account
+            </button>
+            <span className="small ok">{msg}</span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TemplateMapping({ project, reload }: TabProps) {
+  const tm = project.template_mapping || {};
+  const [mapping, setMapping] = useState<Record<string, string>>(tm.mapping || {});
+  const [msg, setMsg] = useState('');
+  const save = async () => {
+    await api.put(`${P(project.id)}/template-mapping`, { mapping });
+    setMsg('Mapping saved.');
+    reload();
+  };
+  return (
+    <Card
+      title="Excel test case template"
+      actions={<UploadButton url={`${P(project.id)}/documents`} label={tm.headers ? 'Replace template' : 'Upload your template'} multiple extra={{ role: 'template' }} accept=".xlsx,.xlsm" onDone={() => { reload(); window.location.reload(); }} />}
+    >
+      {!tm.headers ? (
+        <p className="muted small">Without a template, exports use the default 16-column layout: {TEMPLATE_COLUMNS.join(', ')}.</p>
+      ) : (
+        <>
+          <p className="muted small">Each column of your template is matched to a SpecPilot field. Check the matches and correct any that are wrong.</p>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Your column</th>
+                  <th>SpecPilot field</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(tm.headers as string[]).filter(Boolean).map((h) => (
+                  <tr key={h}>
+                    <td>{h}</td>
+                    <td>
+                      <select value={mapping[h] || ''} onChange={(e) => setMapping({ ...mapping, [h]: e.target.value })} aria-label={`Field for ${h}`}>
+                        <option value="">Leave empty</option>
+                        {TEMPLATE_COLUMNS.map((c) => (
+                          <option key={c}>{c}</option>
+                        ))}
+                      </select>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="row" style={{ marginTop: 8 }}>
+            <button className="primary" onClick={save}>
+              Save mapping
+            </button>
+            <span className="small ok">{msg}</span>
+          </div>
+        </>
+      )}
+    </Card>
+  );
+}

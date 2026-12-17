@@ -1,0 +1,26 @@
+services:
+  specpilot:
+    build: .
+    ports:
+      - "8000:8000"
+    volumes:
+      - specpilot-data:/data
+    environment:
+      SPECPILOT_PUBLIC_URL: http://localhost:8000
+      # Keep the encryption key outside the data volume in production:
+      # SPECPILOT_SECRET_KEY: ${SPECPILOT_SECRET_KEY}
+      # Git sign-in (optional). Register an OAuth app and set these:
+      # SPECPILOT_GITHUB_CLIENT_ID: ""
+      # SPECPILOT_GITHUB_CLIENT_SECRET: ""
+
+  # Demo insurance app with planted pricing bugs, for trying SpecPilot.
+  demo:
+    build: .
+    working_dir: /app/demo/acme_motor
+    command: ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8001"]
+    ports:
+      - "8001:8001"
+    profiles: ["demo"]
+
+volumes:
+  specpilot-data:

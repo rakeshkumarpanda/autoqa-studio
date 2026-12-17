@@ -1,0 +1,23 @@
+# Runtime data: database, encryption key, uploads, cloned repos, workspaces
+data/
+backend/data/
+*.db
+*.db-wal
+*.db-shm
+secret.key
+.env
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# Node
+node_modules/
+frontend/dist/
+
+# OS and editors
+.DS_Store
+.idea/
+.vscode/
