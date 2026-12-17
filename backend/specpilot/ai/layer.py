@@ -21,9 +21,13 @@ from sqlalchemy.orm import Session
 from ..models import AICallLog, AIProviderConnection, Budget, ModelCatalogEntry, TaskModelSetting
 from ..security import mask, read_secret
 from .base import EFFORTS, ChatRequest, ChatResult, ModelInfo, Provider, ProviderError, estimate_tokens
+from .cli_providers import CLIS, CliProvider
 from .providers import OPENAI_PRESETS, AnthropicProvider, CopilotProvider, OfflineProvider, OpenAICompatibleProvider
 
 PROVIDERS: dict[str, dict] = {
+    "claude_cli": {"label": "Claude (sign in with your Claude plan)", "needs_key": False, "kind": "plan_signin"},
+    "codex_cli": {"label": "ChatGPT (sign in with your ChatGPT plan)", "needs_key": False, "kind": "plan_signin"},
+    "gemini_cli": {"label": "Gemini (sign in with your Google account)", "needs_key": False, "kind": "plan_signin"},
     "offline": {"label": "Built-in rule engine (no AI, free)", "needs_key": False, "kind": "offline"},
     "copilot": {"label": "GitHub Copilot (personal or company plan)", "needs_key": True, "kind": "subscription"},
     "anthropic": {"label": "Anthropic Claude (own API key)", "needs_key": True, "kind": "byok"},
@@ -64,6 +68,8 @@ def build_provider(db: Session, conn: AIProviderConnection) -> Provider:
     key = read_secret(db, conn.secret_id)
     if conn.provider == "offline":
         return OfflineProvider()
+    if conn.provider in CLIS:
+        return CliProvider(conn.provider, conn.options)
     if conn.provider == "anthropic":
         return AnthropicProvider(conn.base_url, key, conn.options)
     if conn.provider == "copilot":

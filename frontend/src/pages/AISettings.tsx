@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { api } from '../api';
 import { Badge, Card, Empty, ErrorText, Field, useData } from '../components';
+import AIPlans from './AIPlans';
 
 export default function AISettingsPage() {
   return (
@@ -9,6 +10,7 @@ export default function AISettingsPage() {
       <p className="muted">
         Every model call goes through one AI layer with budgets, cost estimates, logging and retries. Credentials and OTPs are never sent to a model. Without any provider, SpecPilot uses the free built-in rule engine.
       </p>
+      <AIPlans />
       <Connections />
       <TaskSettings projectId={null} />
       <Budgets projectId={null} />
@@ -46,7 +48,7 @@ function Connections() {
     }
   };
   return (
-    <Card title="Connections">
+    <Card title="Other connections (API key, Copilot, local or company models)">
       {meta?.notes?.map((n: string) => (
         <div key={n} className="notice small">
           {n}
@@ -55,7 +57,7 @@ function Connections() {
       <div className="grid3">
         <Field label="Provider">
           <select value={f.provider} onChange={(e) => { const p = meta?.providers?.find((x: any) => x.id === e.target.value); setF({ ...f, provider: e.target.value, base_url: p?.base_url || '' }); }}>
-            {meta?.providers?.filter((p: any) => p.id !== 'offline').map((p: any) => (
+            {meta?.providers?.filter((p: any) => p.id !== 'offline' && p.kind !== 'plan_signin').map((p: any) => (
               <option key={p.id} value={p.id}>
                 {p.label}
               </option>

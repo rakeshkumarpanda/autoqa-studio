@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..ai.base import ProviderError
+from ..ai import cli_providers as cli
 from ..ai.layer import PROVIDERS, TASKS, AILayer, build_provider, refresh_catalog
 from ..ai.providers import OPENAI_PRESETS
 from ..audit import record
@@ -286,3 +287,67 @@ def refresh_stale_catalogs(db: Session) -> int:
                 continue
     db.commit()
     return n
+
+
+# --------------------------------------------------------------------------- Sign in with your AI plan
+
+class PlanUseIn(BaseModel):
+    model: str = ""
+    effort: str = Field("medium", pattern="^(low|medium|high|max)$")
+    make_default: bool = True
+
+
+def _plan_or_404(plan_id: str) -> None:
+    if plan_id not in cli.CLIS:
+        raise HTTPException(404, "Unknown AI plan")
+
+
+@router.get("/plans")
+def list_plans(db: Session = Depends(get_db)):
+    """Claude, ChatGPT and Gemini cards: installed, signed in, and whether chosen."""
+    default = db.scalar(select(AIProviderConnection).where(AIProviderConnection.is_default.is_(True)))
+    out = []
+    for pid in cli.CLIS:
+        st = cli.status(pid)
+        conn = db.scalar(select(AIProviderConnection).where(AIProviderConnection.provider == pid))
+        st["connection_id"] = conn.id if conn else None
+        st["chosen"] = bool(default and conn and default.id == conn.id)
+        st["model"] = (conn.options or {}).get("default_model", "") if conn else ""
+        st["effort_choice"] = (conn.options or {}).get("effort", "medium") if conn else "medium"
+        out.append(st)
+    return out
+
+
+@router.post("/plans/{plan_id}/install")
+def install_plan(plan_id: str):
+    _plan_or_404(plan_id)
+    return cli.install(plan_id)
+
+
+@router.post("/plans/{plan_id}/connect")
+def connect_plan(plan_id: str, db: Session = Depends(get_db)):
+    _plan_or_404(plan_id)
+    result = cli.connect(plan_id)
+    record(db, "ai_plan_signin_started", None, provider=plan_id)
+    db.commit()
+    return result
+
+
+@router.post("/plans/{plan_id}/use")
+def use_plan(plan_id: str, body: PlanUseIn, db: Session = Depends(get_db)):
+    """Save the plan as an AI connection (no key stored) and test it."""
+    _plan_or_404(plan_id)
+    conn = db.scalar(select(AIProviderConnection).where(AIProviderConnection.provider == plan_id))
+    if not conn:
+        conn = AIProviderConnection(name=f"{cli.CLIS[plan_id]['label']} (your plan)", provider=plan_id, options={})
+        db.add(conn)
+    conn.options = {**(conn.options or {}), "default_model": body.model, "effort": body.effort}
+    if body.make_default:
+        for other in db.scalars(select(AIProviderConnection)):
+            other.is_default = False
+        conn.is_default = True
+    db.flush()
+    test = _test_and_catalog(db, conn)
+    record(db, "ai_plan_chosen", None, provider=plan_id, ok=test.get("ok"))
+    db.commit()
+    return {**to_dict(conn), "test": test}
