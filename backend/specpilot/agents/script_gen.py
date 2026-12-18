@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from ..ai.layer import AILayer
 from ..config import settings
 from ..generators.api import api_tests
-from ..generators.codegen import GenFile, page_object, test_file
+from ..generators.codegen import journey_test_file, GenFile, page_object, test_file
 from ..generators.scaffold import scaffold
 from ..ingestion.code_index import tokens
 from ..ingestion.postman import load_collection, load_environment
@@ -182,9 +182,24 @@ def generate(db: Session, project: Project, ai: AILayer, progress=lambda p, m=""
         from ..models import Requirement
 
         req_refs = {r.key: r.source_ref or "" for r in db.scalars(select(Requirement).where(Requirement.project_id == project.id))}
+        journeys = (project.settings or {}).get("journeys") or []
+        journey_cases: dict[int, list[TestCase]] = {}
+        for c in list(cases):
+            m = re.search(r"journey (\d+)$", req_refs.get(c.requirement_key or "", ""))
+            if m and 0 < int(m.group(1)) <= len(journeys):
+                journey_cases.setdefault(int(m.group(1)) - 1, []).append(c)
+        for idx, group in journey_cases.items():
+            dicts = [{"key": c.key, "title": c.title, "steps": c.steps, "expected": c.expected} for c in group]
+            gen = journey_test_file(f"Full journey {idx + 1}", dicts, journeys[idx], profile)
+            gen.kind = "web"
+            gen.cases = [c.key for c in group]
+            files.append(gen)
+        done = {c.key for g in journey_cases.values() for c in g}
         by_feature: dict[str, list[TestCase]] = {}
         page_of: dict[str, PageObject | None] = {}
         for c in cases:
+            if c.key in done:
+                continue
             po = _page_for_case(c, req_refs, pages)
             name = po.name if po else (c.feature or c.module or "General")
             page_of[name] = po
@@ -192,7 +207,7 @@ def generate(db: Session, project: Project, ai: AILayer, progress=lambda p, m=""
         for i, (feature, group) in enumerate(by_feature.items()):
             progress(15 + int(55 * i / max(1, len(by_feature))), f"Writing tests for {feature}")
             po = page_of.get(feature)
-            page = {"name": po.name, "url": po.url, "elements": po.elements} if po else {"name": feature, "url": project.app_url or "/", "elements": []}
+            page = {"name": po.name, "url": po.url, "elements": po.elements, "journey_end": bool((po.checks or {}).get("journey_end"))} if po else {"name": feature, "url": project.app_url or "/", "elements": []}
             if not po:
                 files.append(page_object(feature, project.app_url or "/", [], profile))
             dicts = [{"key": c.key, "title": c.title, "test_type": c.test_type, "requirement_key": c.requirement_key, "steps": c.steps, "expected": c.expected, "test_data": c.test_data, "automation_candidate": c.automation_candidate} for c in group]

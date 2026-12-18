@@ -15,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..ai.layer import AILayer
+from ..field_rules import KIND_NAMES, field_from_text, invalid_values, kind_of, valid_value
 from ..models import Project, Requirement, TestCase
 
 CATEGORIES = [
@@ -49,12 +50,87 @@ def _case(req: Requirement, test_type: str, title: str, steps: list[tuple[str, s
     }
 
 
+def _show(value: str) -> str:
+    """A typed value as a reader sees it: quotes, with tabs and new lines spelled out."""
+    return json.dumps(value, ensure_ascii=False)
+
+
+def field_rule_cases(r: Requirement, kind: str, field: dict, opener: str) -> list[dict]:
+    """One positive case and one negative case per standard invalid value of the field's data type."""
+    label = str(field.get("label") or field.get("name") or "the field").strip()
+    kname = KIND_NAMES[kind]
+    out = []
+    good = valid_value(kind, field)
+    if good is not None:
+        out.append(_case(r, "Positive", f"{label} accepts a valid {kname}", [
+            (opener, "The screen loads"),
+            (f"Enter {_show(good)} in {label} and valid values in the other fields", "The value is accepted"),
+            ("Submit the form", "No validation message for " + label),
+        ], f"{label} accepts {_show(good)} and the form moves on.", data=json.dumps({label: good}, ensure_ascii=False),
+            technique=f"Equivalence partitioning (valid class), {kname} field checklist", priority="High", scenario=f"{label} field validation"))
+    for x in invalid_values(kind, field):
+        if x["value"] is None:
+            enter = x["note"] or f"Use input: {x['name']}"
+            data = x["name"]
+        else:
+            enter = f"Enter {_show(x['value'])} in {label}" + (" (leave it empty)" if x["value"] == "" else "")
+            data = json.dumps({label: x["value"]}, ensure_ascii=False)
+        expected = f"The app rejects the value with a clear message next to {label} and does not move on."
+        if x["note"] and x["value"] is not None:
+            expected += " Note: " + x["note"]
+        prio = "High" if x["name"].startswith(("Blank", "Missing", "Only spaces", "Spaces only")) or kind in ("email", "file") else "Medium"
+        out.append(_case(r, "Negative", f"{label}: reject {x['name'][:90]}", [
+            (opener, "The screen loads"),
+            (enter + ". Fill the other fields with valid values", "The value is entered"),
+            ("Submit the form", "A validation message is shown for " + label),
+        ], expected, data=data, technique=f"Equivalence partitioning (invalid class), {kname} field checklist", priority=prio,
+            scenario=f"{label} field validation", auto=x["auto"]))
+    return out
+
+
 def offline_cases(project: Project, reqs: list[Requirement]) -> list[dict]:
     cases: list[dict] = []
     open_step = f"Open the {{feature}} screen{' at ' + project.app_url if project.app_url else ''}"
+    journeys = (getattr(project, "settings", None) or {}).get("journeys") or []
+    seen_fields: set[tuple] = set()
     for r in reqs:
+        jidx = (r.details or {}).get("journey") if isinstance(getattr(r, "details", None), dict) else None
+        if jidx is not None and 0 <= jidx < len(journeys):
+            j = journeys[jidx]
+            steps = []
+            for st in j.get("steps", []):
+                a = st.get("action")
+                if a == "goto":
+                    steps.append((f"Open {st.get('path')}", "The screen loads (sign in first if asked)"))
+                elif a == "fill":
+                    steps.append((f"Enter {st.get('label') or 'the field'}: " + (f"the sandbox test card value from {st['env']}" if st.get("env") else str(st.get("value", ""))), "The value is accepted"))
+                elif a == "select":
+                    steps.append((f"Choose {st.get('value')} in {st.get('label') or 'the list'}", "The option is selected"))
+                elif a == "check":
+                    steps.append((f"Tick {st.get('label') or 'the box'}", "The box is ticked"))
+                elif a == "click":
+                    steps.append((f"Click {st.get('label') or 'the button'}", "The app moves to the next step"))
+            cases.append(_case(r, "Functional", f"End-to-end: {r.title[:110]}", steps,
+                               f"The flow completes and the confirmation screen shows '{j.get('final_heading') or j.get('final_path')}'. The new record (for example the order) is created once.",
+                               data="Test account, sample shipping data, sandbox test card from the environment", technique="End-to-end scenario (use case testing)", priority="High",
+                               pre="Full journey is on for the test environment. The test account and sandbox card are saved.", scenario="Full journey"))
+            continue
         feat = r.feature or r.module or "feature"
         opener = open_step.format(feature=feat)
+        det = r.details if isinstance(getattr(r, "details", None), dict) else {}
+        if det.get("field_rules") and det.get("field"):
+            key = ((r.module or "").lower(), str(det["field"].get("label", "")).lower(), det["field_rules"])
+            if key not in seen_fields:
+                seen_fields.add(key)
+                cases += field_rule_cases(r, det["field_rules"], det["field"], opener)
+            continue
+        doc_field = field_from_text(r.title, r.description or "") if not r.derived else None
+        if doc_field:
+            kind = kind_of(doc_field)
+            key = ((r.module or "").lower(), doc_field["label"].lower(), kind)
+            if key not in seen_fields:
+                seen_fields.add(key)
+                cases += field_rule_cases(r, kind, doc_field, opener)
         text = f"{r.title} {r.description}"
         low = text.lower()
         cases.append(_case(r, "Positive", f"Verify {r.title[:110]}", [
@@ -135,7 +211,9 @@ def offline_cases(project: Project, reqs: list[Requirement]) -> list[dict]:
                 ("Enter inputs with a discount, a loading and tax all applying", "Premium is calculated"),
                 ("Compare each line of the premium breakdown with a manual calculation", "Each line matches"),
             ], "Discounts, loadings and taxes are applied in the documented order, and the total matches the manual calculation.", technique="Calculation oracle", priority="High"))
-    modules = sorted({(r.module or "General", r.feature or r.module or "General", r.key) for r in reqs}, key=lambda x: x[0])
+    # Screen level checks (security, usability, accessibility) belong to screens, not to an end-to-end journey.
+    screen_reqs = [r for r in reqs if not (isinstance(getattr(r, "details", None), dict) and "journey" in r.details)]
+    modules = sorted({(r.module or "General", r.feature or r.module or "General", r.key) for r in screen_reqs}, key=lambda x: x[0])
     done: set[str] = set()
     for module, feature, key in modules:
         if module in done:

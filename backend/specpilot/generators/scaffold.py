@@ -465,6 +465,11 @@ def _scaffold(profile: dict, project_name: str) -> list[GenFile]:
 BASE_URL=https://test.example.com
 SP_USERNAME=
 SP_PASSWORD=
+# Sandbox payment card for full journeys. Test cards only, for example 4242424242424242.
+SP_CARD_NUMBER=
+SP_CARD_EXPIRY=
+SP_CARD_CVV=
+SP_CARD_NAME=
 # OTP: manual | totp | mailbox
 SP_OTP_METHOD=manual
 SP_TOTP_SECRET=
@@ -520,6 +525,8 @@ SPECPILOT_RUN_TOKEN=
       }
       await this.page.goto(path);
     }
+    // Wait for the page scripts to finish loading so buttons have their handlers.
+    await this.page.waitForLoadState('networkidle').catch(() => {});
     if (!this.isOn(path)) {
       throw new Error(`Precondition not met: opening ${path} landed on ${this.page.url()}. This screen needs app state, for example items in a cart.`);
     }
@@ -562,6 +569,10 @@ SPECPILOT_RUN_TOKEN=
   env: {
     SP_USERNAME: process.env.SP_USERNAME,
     SP_PASSWORD: process.env.SP_PASSWORD,
+    SP_CARD_NUMBER: process.env.SP_CARD_NUMBER,
+    SP_CARD_EXPIRY: process.env.SP_CARD_EXPIRY,
+    SP_CARD_CVV: process.env.SP_CARD_CVV,
+    SP_CARD_NAME: process.env.SP_CARD_NAME,
   },
 });
 """))
@@ -639,7 +650,7 @@ SPECPILOT_RUN_TOKEN=
         files.append(GenFile("tests/__init__.py", ""))
         if tool == "playwright":
             files.append(GenFile("conftest.py", '"""Shared fixtures. BASE_URL comes from the environment."""\n\nimport os\n\nimport pytest\nfrom dotenv import load_dotenv\n\nload_dotenv()\n\n\n@pytest.fixture(scope="session")\ndef base_url() -> str:\n    return os.environ.get("BASE_URL", "")\n\n\n@pytest.fixture(scope="session")\ndef browser_context_args(browser_context_args):\n    return {**browser_context_args, "base_url": os.environ.get("BASE_URL", ""), "ignore_https_errors": True}\n\n\n@pytest.fixture(scope="session")\ndef browser_type_launch_args(browser_type_launch_args):\n    exe = os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")\n    return {**browser_type_launch_args, **({"executable_path": exe} if exe else {})}\n'))
-            files.append(GenFile("pages/base_page.py", 'from urllib.parse import urlparse\n\nfrom playwright.sync_api import Locator, Page\n\nfrom support.auth import login_if_needed\n\n\nclass BasePage:\n    def __init__(self, page: Page) -> None:\n        self.page = page\n\n    def goto(self, path: str, setup: list | tuple = ()) -> None:\n        """Open a path. Sign in first when the app shows the login form.\n\n        Screens that need app state (for example items in a cart) replay the setup steps\n        that exploration recorded. A step whose element is not there is skipped.\n        """\n        self.page.goto(path)\n        if login_if_needed(self.page):\n            self.page.goto(path)\n        if setup:\n            for step_path, css in setup:\n                self.page.goto(step_path)\n                self.page.wait_for_load_state("networkidle")\n                if self.page.locator(css).count() == 0:\n                    continue\n                self.page.locator(css).first.click()\n                self.page.wait_for_load_state("networkidle")\n            self.page.goto(path)\n        if not self.is_on(path):\n            raise AssertionError(f"Precondition not met: opening {path} landed on {self.page.url}. This screen needs app state, for example items in a cart.")\n\n    def is_on(self, path: str) -> bool:\n        want = urlparse(path).path.rstrip("/")\n        return want == "" or urlparse(self.page.url).path.rstrip("/") == want\n\n    def error_messages(self) -> Locator:\n        return self.page.locator("[role=alert], .error, .invalid-feedback, .field-error")\n'))
+            files.append(GenFile("pages/base_page.py", 'from urllib.parse import urlparse\n\nfrom playwright.sync_api import Locator, Page\n\nfrom support.auth import login_if_needed\n\n\nclass BasePage:\n    def __init__(self, page: Page) -> None:\n        self.page = page\n\n    def goto(self, path: str, setup: list | tuple = ()) -> None:\n        """Open a path. Sign in first when the app shows the login form.\n\n        Screens that need app state (for example items in a cart) replay the setup steps\n        that exploration recorded. A step whose element is not there is skipped.\n        """\n        self.page.goto(path)\n        if login_if_needed(self.page):\n            self.page.goto(path)\n        if setup:\n            for step_path, css in setup:\n                self.page.goto(step_path)\n                self.page.wait_for_load_state("networkidle")\n                if self.page.locator(css).count() == 0:\n                    continue\n                self.page.locator(css).first.click()\n                self.page.wait_for_load_state("networkidle")\n            self.page.goto(path)\n        # Wait for the page scripts to finish loading so buttons have their handlers.\n        try:\n            self.page.wait_for_load_state("networkidle")\n        except Exception:  # noqa: BLE001 - busy pages never go idle\n            pass\n        if not self.is_on(path):\n            raise AssertionError(f"Precondition not met: opening {path} landed on {self.page.url}. This screen needs app state, for example items in a cart.")\n\n    def is_on(self, path: str) -> bool:\n        want = urlparse(path).path.rstrip("/")\n        return want == "" or urlparse(self.page.url).path.rstrip("/") == want\n\n    def error_messages(self) -> Locator:\n        return self.page.locator("[role=alert], .error, .invalid-feedback, .field-error")\n'))
         elif tool == "selenium":
             files.append(GenFile("conftest.py", '"""Shared fixtures. BASE_URL comes from the environment."""\n\nimport os\n\nimport pytest\nfrom dotenv import load_dotenv\nfrom selenium import webdriver\n\nload_dotenv()\n\n\n@pytest.fixture(scope="session")\ndef base_url() -> str:\n    return os.environ.get("BASE_URL", "")\n\n\n@pytest.fixture\ndef driver():\n    options = webdriver.ChromeOptions()\n    if os.environ.get("HEADLESS", "1") != "0":\n        options.add_argument("--headless=new")\n    options.add_argument("--window-size=1366,900")\n    d = webdriver.Chrome(options=options)\n    yield d\n    d.quit()\n'))
             files.append(GenFile("pages/base_page.py", 'from urllib.parse import urlparse\n\nfrom selenium.webdriver.remote.webdriver import WebDriver\nfrom selenium.webdriver.remote.webelement import WebElement\nfrom selenium.webdriver.support import expected_conditions as EC\nfrom selenium.webdriver.support.ui import WebDriverWait\n\nfrom support.auth import login_if_needed\n\n\nclass BasePage:\n    def __init__(self, driver: WebDriver, base_url: str = "") -> None:\n        self.driver = driver\n        self.base_url = base_url\n        self.wait = WebDriverWait(driver, 15)\n\n    def goto(self, path: str, setup: list | tuple = ()) -> None:\n        """Open a path. Sign in first when the app shows the login form. Replay the setup steps recorded for screens that need app state."""\n        self.driver.get(self.base_url + path)\n        if login_if_needed(self.driver):\n            self.driver.get(self.base_url + path)\n        if setup:\n            for step_path, css in setup:\n                self.driver.get(self.base_url + step_path)\n                if not self.driver.find_elements("css selector", css):\n                    continue\n                self.click(("css selector", css))\n            self.driver.get(self.base_url + path)\n        if not self.is_on(path):\n            raise AssertionError(f"Precondition not met: opening {path} landed on {self.driver.current_url}. This screen needs app state, for example items in a cart.")\n\n    def is_on(self, path: str) -> bool:\n        want = urlparse(path).path.rstrip("/")\n        return want == "" or urlparse(self.driver.current_url).path.rstrip("/") == want\n\n    def find(self, locator) -> WebElement:\n        return self.wait.until(EC.presence_of_element_located(locator))\n\n    def type(self, locator, value: str) -> None:\n        el = self.find(locator)\n        el.clear()\n        el.send_keys(value)\n\n    def click(self, locator) -> None:\n        self.wait.until(EC.element_to_be_clickable(locator)).click()\n\n    def is_visible(self, locator) -> bool:\n        return any(e.is_displayed() for e in self.driver.find_elements(*locator))\n'))
@@ -737,6 +748,8 @@ public abstract class BasePage {{
             }}
             page.navigate(baseUrl() + path);
         }}
+        // Wait for the page scripts to finish loading so buttons have their handlers.
+        page.waitForLoadState(com.microsoft.playwright.options.LoadState.NETWORKIDLE);
         if (!isOn(path)) {{
             throw new AssertionError("Precondition not met: opening " + path + " landed on " + page.url() + ". This screen needs app state, for example items in a cart.");
         }}

@@ -503,6 +503,11 @@ def _parse_data(case: dict) -> dict:
     return out
 
 
+def _has_data(f: dict, data: dict) -> bool:
+    """True when the case's test data gives a value for this field (the value under test)."""
+    return any(snake(k) in (f["snake"], snake(f.get("label", ""))) for k in data)
+
+
 def _value_for(f: dict, data: dict, case: dict) -> tuple[str, bool]:
     """Return (value, is_env) for a field in this case."""
     if f.get("sensitive"):
@@ -638,7 +643,7 @@ def plan_case(case: dict, fields: list[dict], allow_irreversible: bool = False) 
     buttons = [f for f in fields if f.get("kind") == "button" and not f.get("irreversible")]
     if target is not None and _is_widget(target):
         v, env = _value_for(target, data, case)
-        if err is True:
+        if err is True and not _has_data(target, data):
             v, env = _invalid_value(target, case), False
         plan["fills"] = [(target, v, env)]
         if target.get("kind") != "select":
@@ -646,11 +651,20 @@ def plan_case(case: dict, fields: list[dict], allow_irreversible: bool = False) 
     elif form and (target is not None or (FORM_WORDS.search(text) and not PAGE_WORDS.search(case.get("title", "")))):
         for f in form:
             v, env = _value_for(f, data, case)
-            if f is target and err is True and not env:
+            if f is target and err is True and not env and not _has_data(f, data):
                 v = _invalid_value(f, case)
             elif err is True and not env and target is not None and v == "" and f is not target:
                 v = str(f.get("sample") or "Test value")  # only the field under test is wrong
             plan["fills"].append((f, v, env))
+        if err is True and target is None and not any(_has_data(f, data) for f in form):
+            # No field named and no invalid value given: test the commonest rule, a missing required value.
+            req_field = next((i for i, (f, v, env) in enumerate(plan["fills"]) if f.get("required") and not env and f.get("kind") != "select"), None)
+            if req_field is not None:
+                f, _, env = plan["fills"][req_field]
+                plan["fills"][req_field] = (f, "", env)
+                plan["target"] = f
+            else:
+                plan["skip"] = "The case does not say which field or value is wrong. A person picks the invalid input."
         form_buttons = [b for b in buttons if not SEARCH_BUTTON.search(b.get("label", "") + " " + b.get("name", "")) or not any(_is_widget(f) for f in fillable)]
         # Only a button that reads like a submit. Never a menu, avatar or header button picked by position.
         plan["submit"] = next((b for b in form_buttons if SUBMIT_LABEL.search(b.get("label", "") + " " + b.get("name", ""))), None)
@@ -688,6 +702,11 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
     manual = [c for c in cases if c not in auto]
     allow_irr = bool(profile.get("allow_irreversible"))
     plans = {id(c): plan_case(c, fields, allow_irr) for c in auto}
+    if page.get("journey_end"):
+        # A confirmation screen exists only after the journey (an order id in the address). The end-to-end test checks it.
+        for c in auto:
+            plans[id(c)]["skip"] = ("This screen is reached only at the end of the full journey. "
+                                    "The end-to-end journey test opens it and checks its heading.")
     blocked = [c for c in auto if plans[id(c)].get("skip")]
     auto = [c for c in auto if c not in blocked]
     manual = [dict(c, _skip_reason=plans[id(c)]["skip"]) for c in blocked] + manual
@@ -899,3 +918,211 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
     if jest:
         code = code.replace("describe(" + js_str(feature) + ", function () {", "describe(" + js_str(feature) + ", () => {")
     return GenFile(f"{test_dir(profile)}/{snake(feature).replace('_', '-')}.{'test' if jest else 'spec'}.{ext(profile)}", code, "web")
+
+
+# --------------------------------------------------------------------------- full journey
+
+
+def journey_test_file(feature: str, cases: list[dict], journey: dict, profile: dict) -> GenFile:
+    """One end-to-end test that replays the journey recorded by exploration (Full journey mode).
+
+    It signs in, sets up the state, fills every form, presses each button in order and
+    checks that the confirmation screen is reached. Card values come from environment
+    variables (SP_CARD_*), never from code.
+    """
+    tool, lang = profile.get("tool"), profile.get("language")
+    steps = journey.get("steps") or []
+    first = next((s["path"] for s in steps if s.get("action") == "goto"), "/")
+    final_path = re.sub(r"\?.*$", "", journey.get("final_path") or "")
+    heading = journey.get("final_heading") or ""
+    case = cases[0] if cases else {"key": "TC-E2E", "title": journey.get("name", "Full journey"), "steps": [], "expected": ""}
+    feat = pascal(feature, "Journey")
+
+    def comment(prefix: str) -> str:
+        lines = [f"{prefix}{case['key']}: {comment_safe(case['title'])}", f"{prefix}Recorded by exploration with Full journey on. Values are test data. Card details come from SP_CARD_* variables."]
+        for i, s in enumerate(steps, start=1):
+            what = s.get("label") or s.get("path") or s.get("css", "")
+            lines.append(f"{prefix}Step {i}: {s['action']} {comment_safe(str(what))[:90]}")
+        return "\n".join(lines)
+
+    def val(s: dict, env_expr) -> str:
+        return env_expr(s["env"]) if s.get("env") else None
+
+    name_py = f"test_{snake(case['key'])}_{snake(case['title'])[:60]}"
+    if tool == "playwright" and lang == "python":
+        body = []
+        for s in steps:
+            a = s["action"]
+            if a == "goto":
+                body.append(f"    page.goto({py_str(s['path'])})")
+                if s["path"] == first and not any(b.startswith("    login_if_needed") for b in body):
+                    body.append("    if login_if_needed(page):")
+                    body.append(f"        page.goto({py_str(s['path'])})")
+                body.append("    page.wait_for_load_state('networkidle')")
+            elif a == "click":
+                body.append(f"    page.locator({py_str(s['css'])}).first.click()")
+                body.append("    page.wait_for_load_state('networkidle')")
+            elif a == "check":
+                body.append(f"    page.locator({py_str(s['css'])}).first.check()")
+            elif a == "select":
+                body.append(f"    page.locator({py_str(s['css'])}).first.select_option(label={py_str(s['value'])})")
+            elif a == "fill":
+                v = f"os.environ.get({py_str(s['env'])}, '')" if s.get("env") else py_str(s.get("value", ""))
+                body.append(f"    page.locator({py_str(s['css'])}).first.fill({v})")
+        if final_path:
+            body.append(f"    expect(page).to_have_url(re.compile(re.escape({py_str(final_path)})), timeout=20000)")
+        if heading:
+            body.append(f"    expect(page.locator('body')).to_contain_text({py_str(heading)})")
+        code = ("import os\nimport re\n\nfrom playwright.sync_api import Page, expect\n\nfrom support.auth import login_if_needed\n\n\n"
+                f"def {name_py}(page: Page) -> None:\n{comment('    # ')}\n" + "\n".join(body) + "\n")
+        return GenFile(f"{test_dir(profile)}/test_{snake(feature)}.py", code, "web", cases)
+    if tool == "playwright" and lang in ("typescript", "javascript"):
+        ts = lang == "typescript"
+        body = []
+        for s in steps:
+            a = s["action"]
+            if a == "goto":
+                body.append(f"    await page.goto({js_str(s['path'])});")
+                if s["path"] == first and not any("loginIfNeeded" in b for b in body):
+                    body.append(f"    if (await loginIfNeeded(page)) await page.goto({js_str(s['path'])});")
+                body.append("    await page.waitForLoadState('networkidle');")
+            elif a == "click":
+                body.append(f"    await page.locator({js_str(s['css'])}).first().click();")
+                body.append("    await page.waitForLoadState('networkidle');")
+            elif a == "check":
+                body.append(f"    await page.locator({js_str(s['css'])}).first().check();")
+            elif a == "select":
+                body.append(f"    await page.locator({js_str(s['css'])}).first().selectOption({{ label: {js_str(s['value'])} }});")
+            elif a == "fill":
+                v = f"process.env.{s['env']} ?? ''" if s.get("env") else js_str(s.get("value", ""))
+                body.append(f"    await page.locator({js_str(s['css'])}).first().fill({v});")
+        if final_path:
+            body.append(f"    await expect(page).toHaveURL(new RegExp({js_str(re.escape(final_path))}), {{ timeout: 20000 }});")
+        if heading:
+            body.append(f"    await expect(page.locator('body')).toContainText({js_str(heading)});")
+        auth = _rel_import(test_dir(profile), "src/support/auth")
+        head = (f"import {{ test, expect }} from '@playwright/test';\nimport {{ loginIfNeeded }} from '{auth}';" if ts
+                else f"const {{ test, expect }} = require('@playwright/test');\nconst {{ loginIfNeeded }} = require('{auth}');")
+        code = f"{head}\n\ntest.describe({js_str(feature)}, () => {{\n  test({js_str(case['key'] + ' ' + case['title'])}, async ({{ page }}) => {{\n{comment('    // ')}\n" + "\n".join(body) + "\n  });\n});\n"
+        return GenFile(f"{test_dir(profile)}/{snake(feature).replace('_', '-')}.spec.{ext(profile)}", code, "web", cases)
+    if tool == "cypress":
+        body = []
+        for s in steps:
+            a = s["action"]
+            if a == "goto":
+                body.append(f"    cy.visit({js_str(s['path'])});")
+                if s["path"] == first and not any("loginIfNeeded" in b for b in body):
+                    body += ["    cy.loginIfNeeded();", f"    cy.visit({js_str(s['path'])});"]
+            elif a == "click":
+                body.append(f"    cy.get({js_str(s['css'])}).first().click();")
+            elif a == "check":
+                body.append(f"    cy.get({js_str(s['css'])}).first().check();")
+            elif a == "select":
+                body.append(f"    cy.get({js_str(s['css'])}).first().select({js_str(s['value'])});")
+            elif a == "fill":
+                v = f"Cypress.env({js_str(s['env'])})" if s.get("env") else js_str(s.get("value", ""))
+                body.append(f"    cy.get({js_str(s['css'])}).first().clear().type({v}, {{ log: false }});")
+        if final_path:
+            body.append(f"    cy.location('pathname', {{ timeout: 20000 }}).should('include', {js_str(final_path)});")
+        if heading:
+            body.append(f"    cy.contains({js_str(heading)}).should('be.visible');")
+        code = f"describe({js_str(feature)}, () => {{\n  it({js_str(case['key'] + ' ' + case['title'])}, () => {{\n{comment('    // ')}\n" + "\n".join(body) + "\n  });\n});\n"
+        return GenFile(f"{test_dir(profile)}/{snake(feature).replace('_', '-')}.cy.{ext(profile)}", code, "web", cases)
+    if lang == "java":
+        pkg = java_pkg(profile)
+        junit = profile.get("runner") == "junit5"
+        pw = tool == "playwright"
+        body = ["        String base = System.getenv().getOrDefault(\"BASE_URL\", \"\");"]
+        if not pw:
+            body.append("        WebDriverWait wait = new WebDriverWait(driver, Duration.ofSeconds(20));")
+        for s in steps:
+            a = s["action"]
+            css = java_str(s.get("css", ""))
+            if a == "goto":
+                body.append(f"        page.navigate(base + {java_str(s['path'])});" if pw else f"        driver.get(base + {java_str(s['path'])});")
+                if s["path"] == first and not any("Login.ifNeeded" in b for b in body):
+                    body.append(f"        if (Login.ifNeeded({'page' if pw else 'driver'})) {'page.navigate' if pw else 'driver.get'}(base + {java_str(s['path'])});")
+                if pw:
+                    body.append("        page.waitForLoadState(com.microsoft.playwright.options.LoadState.NETWORKIDLE);")
+            elif a == "click":
+                body.append(f"        page.locator({css}).first().click();" if pw else f"        wait.until(ExpectedConditions.elementToBeClickable(By.cssSelector({css}))).click();")
+            elif a == "check":
+                body.append(f"        page.locator({css}).first().check();" if pw else f"        {{ WebElement box = wait.until(ExpectedConditions.elementToBeClickable(By.cssSelector({css}))); if (!box.isSelected()) box.click(); }}")
+            elif a == "select":
+                body.append(f"        page.locator({css}).first().selectOption(new com.microsoft.playwright.options.SelectOption().setLabel({java_str(s['value'])}));" if pw
+                            else f"        new Select(wait.until(ExpectedConditions.visibilityOfElementLocated(By.cssSelector({css})))).selectByVisibleText({java_str(s['value'])});")
+            elif a == "fill":
+                v = f"Credentials.env({java_str(s['env'])})" if s.get("env") else java_str(s.get("value", ""))
+                body.append(f"        page.locator({css}).first().fill({v});" if pw
+                            else f"        {{ WebElement field = wait.until(ExpectedConditions.visibilityOfElementLocated(By.cssSelector({css}))); field.clear(); field.sendKeys({v}); }}")
+        if final_path:
+            body.append(f"        assertThat(page).hasURL(java.util.regex.Pattern.compile(java.util.regex.Pattern.quote({java_str(final_path)})), new com.microsoft.playwright.assertions.PageAssertions.HasURLOptions().setTimeout(20000));" if pw
+                        else f"        wait.until(ExpectedConditions.urlContains({java_str(final_path)}));")
+        if heading:
+            body.append(f"        assertThat(page.locator(\"body\")).containsText({java_str(heading)});" if pw
+                        else f"        wait.until(d -> d.findElement(By.tagName(\"body\")).getText().contains({java_str(heading)}));")
+        ann = f"    @Test\n    @DisplayName({java_str(case['key'] + ' ' + case['title'])})" if junit else f"    @Test(description = {java_str(case['key'] + ' ' + case['title'])})"
+        if pw:
+            imports = "import static com.microsoft.playwright.assertions.PlaywrightAssertions.assertThat;\n"
+        else:
+            imports = "import java.time.Duration;\nimport org.openqa.selenium.By;\nimport org.openqa.selenium.WebElement;\nimport org.openqa.selenium.support.ui.ExpectedConditions;\nimport org.openqa.selenium.support.ui.Select;\nimport org.openqa.selenium.support.ui.WebDriverWait;\n"
+        imports += "import org.junit.jupiter.api.*;\n" if junit else "import org.testng.annotations.Test;\n"
+        code = (f"package {pkg}.tests;\n\n{imports}import {pkg}.base.BaseTest;\nimport {pkg}.support.Credentials;\nimport {pkg}.support.Login;\n\n"
+                f"public class {feat}Test extends BaseTest {{\n\n{ann}\n    public void {camel(case['key'] + ' ' + case['title'])[:80]}() {{\n{comment('        // ')}\n" + "\n".join(body) + "\n    }\n}\n")
+        return GenFile(f"{test_dir(profile)}/{feat}Test.java", code, "web", cases)
+    if lang == "python":  # selenium python
+        body = ["    wait = WebDriverWait(driver, 20)"]
+        for s in steps:
+            a = s["action"]
+            css = py_str(s.get("css", ""))
+            if a == "goto":
+                body.append(f"    driver.get(base_url + {py_str(s['path'])})")
+                if s["path"] == first and not any("login_if_needed" in b for b in body):
+                    body += ["    if login_if_needed(driver):", f"        driver.get(base_url + {py_str(s['path'])})"]
+            elif a == "click":
+                body.append(f"    wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, {css}))).click()")
+            elif a == "check":
+                body.append(f"    box = wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, {css})))\n    if not box.is_selected():\n        box.click()")
+            elif a == "select":
+                body.append(f"    Select(wait.until(EC.visibility_of_element_located((By.CSS_SELECTOR, {css})))).select_by_visible_text({py_str(s['value'])})")
+            elif a == "fill":
+                v = f"os.environ.get({py_str(s['env'])}, '')" if s.get("env") else py_str(s.get("value", ""))
+                body.append(f"    field = wait.until(EC.visibility_of_element_located((By.CSS_SELECTOR, {css})))\n    field.clear()\n    field.send_keys({v})")
+        if final_path:
+            body.append(f"    wait.until(EC.url_contains({py_str(final_path)}))")
+        if heading:
+            body.append(f"    wait.until(lambda d: {py_str(heading)} in d.find_element(By.TAG_NAME, 'body').text)")
+        code = ("import os\n\nfrom selenium.webdriver.common.by import By\nfrom selenium.webdriver.support import expected_conditions as EC\nfrom selenium.webdriver.support.ui import Select, WebDriverWait\n\nfrom support.auth import login_if_needed\n\n\n"
+                f"def {name_py}(driver, base_url) -> None:\n{comment('    # ')}\n" + "\n".join(body) + "\n")
+        return GenFile(f"{test_dir(profile)}/test_{snake(feature)}.py", code, "web", cases)
+    # selenium js/ts
+    ts = lang == "typescript"
+    jest = profile.get("runner") == "jest"
+    body = ["    const base = process.env.BASE_URL" + (" ?? ''" if ts else " || ''") + ";",
+            "    const el = async (css" + (": string" if ts else "") + ") => driver.wait(until.elementLocated(By.css(css)), 20000);"]
+    for s in steps:
+        a = s["action"]
+        css = js_str(s.get("css", ""))
+        if a == "goto":
+            body.append(f"    await driver.get(base + {js_str(s['path'])});")
+            if s["path"] == first and not any("loginIfNeeded" in b for b in body):
+                body.append(f"    if (await loginIfNeeded(driver)) await driver.get(base + {js_str(s['path'])});")
+        elif a in ("click", "check"):
+            body.append(f"    await (await el({css})).click();")
+        elif a == "select":
+            body.append(f"    await (await el({css})).sendKeys({js_str(s['value'])});")
+        elif a == "fill":
+            v = f"process.env.{s['env']} ?? ''" if s.get("env") else js_str(s.get("value", ""))
+            body.append(f"    {{ const f = await el({css}); await f.clear(); await f.sendKeys({v}); }}")
+    if final_path:
+        body.append(f"    await driver.wait(until.urlContains({js_str(final_path)}), 20000);")
+    if heading:
+        body.append(f"    await driver.wait(async () => (await driver.findElement(By.css('body')).getText()).includes({js_str(heading)}), 20000);")
+    hooks = ("  let driver" + (": WebDriver" if ts else "") + ";\n  " + ("beforeAll" if jest else "before") + "(async () => { driver = await createDriver(); }" + (", 60000" if jest else "") + ");\n  " + ("afterAll" if jest else "after") + "(async () => { await driver.quit(); });\n")
+    if ts:
+        head = "import { By, until, WebDriver } from 'selenium-webdriver';\nimport { createDriver } from '../src/support/driver';\nimport { loginIfNeeded } from '../src/support/auth';"
+    else:
+        head = "const { By, until } = require('selenium-webdriver');\nconst { createDriver } = require('../src/support/driver');\nconst { loginIfNeeded } = require('../src/support/auth');"
+    code = (f"{head}\n\ndescribe({js_str(feature)}, " + ("() => {\n" if jest else "function () {\n  this.timeout(180000);\n") + hooks +
+            f"\n  it({js_str(case['key'] + ' ' + case['title'])}, async () => {{\n{comment('    // ')}\n" + "\n".join(body) + "\n  });\n});\n")
+    return GenFile(f"{test_dir(profile)}/{snake(feature).replace('_', '-')}.{'test' if jest else 'spec'}.{ext(profile)}", code, "web", cases)

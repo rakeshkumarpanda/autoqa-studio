@@ -5,7 +5,7 @@ import shutil
 
 import pytest
 
-from specpilot.generators.codegen import page_object
+from specpilot.generators.codegen import journey_test_file, page_object
 from specpilot.generators.codegen import test_file as make_test_file
 from specpilot.generators.scaffold import scaffold
 from specpilot.wizard import MATRIX
@@ -19,6 +19,10 @@ ELEMENTS = [
     {"name": "searchProducts", "label": "Search products", "kind": "input", "data_type": "search", "locator": {"strategy": "testid", "value": "header-search"}, "sample": "Test"},
     {"name": "searchButton", "label": "Search", "kind": "button", "data_type": "button", "locator": {"strategy": "testid", "value": "header-search-button"}},
 ]
+JOURNEY = {"name": "Complete the journey from Checkout to Thank you", "final_path": "/shop/confirmation.html", "final_heading": "Thank you for your order!", "completed": True,
+           "steps": [{"action": "goto", "path": "/shop/checkout.html"}, {"action": "fill", "css": "#name", "value": "Test User", "label": "Name"},
+                     {"action": "select", "css": "#country", "value": "India", "label": "Country"}, {"action": "check", "css": "#terms", "label": "I agree"},
+                     {"action": "fill", "css": "#card", "env": "SP_CARD_NUMBER", "label": "Card number"}, {"action": "click", "css": "[data-testid=\"pay\"]", "label": "Pay"}]}
 SETUP = [{"path": "/products", "css": "[data-testid=\"add-to-cart-1\"]"}]
 CASES = [
     {"key": "TC-1", "title": "Worked example 1", "requirement_key": "PR-8", "steps": [], "expected": "", "test_type": "Pricing and rating", "automation_candidate": True,
@@ -37,7 +41,9 @@ def test_every_combination_generates_a_full_framework(tool, lang, opts, runner, 
     files = scaffold(prof, "demo")
     po = page_object("Quote Page", "http://x/quote", ELEMENTS, prof, setup=SETUP)
     assert "add-to-cart-1" in po.code, "recorded setup steps go into the page object"
-    files += [po, make_test_file("Quote", CASES, {"name": "Quote Page", "url": "http://x/quote", "elements": ELEMENTS}, prof)]
+    jf = journey_test_file("Full journey 1", [{"key": "TC-9", "title": "End-to-end: checkout"}], JOURNEY, prof)
+    assert "SP_CARD_NUMBER" in jf.code and "4242" not in jf.code and "Thank you for your order!" in jf.code
+    files += [po, jf, make_test_file("Quote", CASES, {"name": "Quote Page", "url": "http://x/quote", "elements": ELEMENTS}, prof)]
     paths = [f.path for f in files]
     assert "STANDARDS.md" in paths
     assert any("auth" in p.lower() or "login" in p.lower() for p in paths)

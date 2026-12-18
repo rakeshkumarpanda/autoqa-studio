@@ -39,6 +39,7 @@ from ..security import mask, read_secret
 
 UNSAFE_LINK = re.compile(r"(?i)\b(delete|remove|destroy|unsubscribe|deactivate|close account|log ?out|sign ?out)\b")
 IRREVERSIBLE = re.compile(r"(?i)\b(pay|payment|purchase|buy|checkout|place order|confirm order|delete|remove|destroy|cancel (?:policy|order|account|subscription)|transfer|send|email|unsubscribe|close account|deactivate|log ?out|sign ?out|submit claim|bind|issue policy)\b")
+RISKY_BUTTON = re.compile(r"(?i)\b(proceed|pay|payment|place order|order|checkout|purchase|buy|book|confirm|submit)\b")
 PROD_HINT = re.compile(r"(?i)(^|\.)(prod|production|live|www)\.")
 
 EXTRACT_JS = r"""
@@ -142,6 +143,8 @@ def sample_value(el: dict) -> str:
         return f"specpilot.{stamp}@example.test"
     if t in ("tel",) or re.search(r"phone|mobile|tel", name):
         return "5550100" + str(random.randint(100, 999))
+    if re.search(r"reference|account no|transaction|utr|digits", name):
+        return "100200300"
     if t == "number" or re.search(r"age|amount|qty|quantity|count|number|sum", name):
         lo = float(el["min"]) if el.get("min", "").replace(".", "", 1).isdigit() else 1
         hi = float(el["max"]) if el.get("max", "").replace(".", "", 1).isdigit() else max(lo + 100, 100)
@@ -284,6 +287,7 @@ class Explorer:
         self.login_attempts = 0
         self.login_flow: dict = {}
         self.notes: list[str] = []
+        self.journeys: list[dict] = []
         self.state_actions: list[dict] = []  # clicks that changed app state, replayed by screens that need it
         self.artifacts = settings.data_dir / "artifacts" / f"project-{project.id}"
         self.artifacts.mkdir(parents=True, exist_ok=True)
@@ -493,8 +497,11 @@ class Explorer:
                     if el["tag"] == "a" and el.get("href") and not el["href"].startswith(("javascript:", "mailto:", "tel:")) and not UNSAFE_LINK.search(el.get("text", "") + " " + el["href"]):
                         enqueue(urljoin(page.url, el["href"]))
                 self._discover_by_click(page, info, enqueue)
-            if acct is None and pages_out and self.login_attempts:
-                pass
+            if env.allow_irreversible and pages_out:
+                from .journey import complete_journeys
+
+                self.progress(92, "Completing the full journey (Full journey is on for this environment)")
+                self.journeys = complete_journeys(self, page, pages_out, env, RISKY_BUTTON)
             context.close()
             browser.close()
         # Optional AI naming pass. Values are never sent, only element metadata.
@@ -503,8 +510,12 @@ class Explorer:
             settings = dict(self.project.settings or {})
             settings["login_flow"] = self.login_flow
             self.project.settings = settings
+        if self.journeys:
+            settings = dict(self.project.settings or {})
+            settings["journeys"] = self.journeys
+            self.project.settings = settings
         record(self.db, "exploration_finished", self.project.id, actor="agent", pages=len(saved), created_data=len(self.created_data))
-        return {"pages": len(saved), "network_calls": len(self.network), "login_flow": bool(self.login_flow), "notes": self.notes, "created_data": self.created_data, "warnings": self.ai.warnings}
+        return {"pages": len(saved), "network_calls": len(self.network), "login_flow": bool(self.login_flow), "notes": self.notes, "created_data": self.created_data, "journeys": [{"name": j["name"], "steps": len(j["steps"]), "completed": j["completed"]} for j in self.journeys], "warnings": self.ai.warnings}
 
     @staticmethod
     def _wait_form_gone(page, selector: str) -> None:
@@ -666,7 +677,7 @@ class Explorer:
             existing = self.db.scalar(select(PageObject).where(PageObject.project_id == self.project.id, PageObject.url == p["url"]))
             po = existing or PageObject(project_id=self.project.id, name=p["name"], url=p["url"])
             po.name, po.elements, po.network, po.path, po.code = p["name"], p["elements"], p["network"], gen.path, gen.code
-            po.checks = {"total": len(p["elements"]), "unique": unique_count, "screenshot": p.get("screenshot", ""), "page_text": p.get("page_text", ""), "meta": p.get("meta", {}), "title": p.get("title", ""), "setup": p.get("setup") or []}
+            po.checks = {"total": len(p["elements"]), "unique": unique_count, "screenshot": p.get("screenshot", ""), "page_text": p.get("page_text", ""), "meta": p.get("meta", {}), "title": p.get("title", ""), "setup": p.get("setup") or [], "journey_end": bool(p.get("journey_end"))}
             self.db.add(po)
             saved.append(po)
         self.db.flush()

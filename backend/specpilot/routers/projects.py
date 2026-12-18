@@ -44,7 +44,12 @@ class EnvironmentIn(BaseModel):
     otp_method: str = Field("manual", pattern="^(manual|totp|mailbox|none)$")
     otp_wait_seconds: int = Field(180, ge=30, le=1800)
     max_login_attempts: int = Field(2, ge=1, le=5)
-    allow_irreversible: bool = False
+    # Full journeys (place order, pay with a sandbox card). None means: on for test, QA and dev, off for staging and UAT.
+    allow_irreversible: bool | None = None
+
+
+def default_irreversible(kind: str) -> bool:
+    return kind in ("test", "qa", "dev")
 
 
 class AccountIn(BaseModel):
@@ -54,6 +59,11 @@ class AccountIn(BaseModel):
     totp_secret: str = ""
     storage_state: str = ""
     storage_state_days: int = 7
+    # Sandbox payment card. Only published test cards are accepted (see payments.py).
+    card_number: str = ""
+    card_expiry: str = ""
+    card_cvv: str = ""
+    card_name: str = ""
 
 
 @router.get("")
@@ -103,7 +113,8 @@ def _maybe_env_from_url(db: Session, p: Project, url: str) -> None:
     kind = next((k for k in ("staging", "uat", "qa", "test", "dev") if k in host), "")
     exists = db.scalar(select(Environment).where(Environment.project_id == p.id, Environment.base_url == url))
     if not exists and kind:
-        db.add(Environment(project_id=p.id, name=kind.upper(), base_url=url, kind="test" if kind == "dev" else kind))
+        k = "test" if kind == "dev" else kind
+        db.add(Environment(project_id=p.id, name=kind.upper(), base_url=url, kind=k, allow_irreversible=default_irreversible(k)))
 
 
 @router.get("/{project_id}")
@@ -316,6 +327,22 @@ def list_envs(project_id: int, db: Session = Depends(get_db)):
         x = to_dict(e)
         acct = db.scalar(select(TestAccountRef).where(TestAccountRef.environment_id == e.id))
         x["account"] = {"label": acct.label, "username": bool(acct.username_secret_id), "password": bool(acct.password_secret_id), "totp": bool(acct.totp_secret_id), "storage_state": bool(acct.storage_state_secret_id)} if acct else None
+        card = db.scalar(select(Secret).where(Secret.environment_id == e.id, Secret.kind == "payment_card"))
+        if card:
+            from ..payments import masked, unpack
+            from ..security import read_secret
+
+            c = unpack(read_secret(db, card.id))
+            x["card"] = masked(c.get("number", ""))
+            x["card_info"] = {"expiry": bool(c.get("expiry")), "cvv": bool(c.get("cvv")), "name": bool(c.get("name"))}
+        else:
+            x["card"] = ""
+            x["card_info"] = None
+        if acct and acct.username_secret_id:
+            from ..security import read_secret as _rs
+
+            u = _rs(db, acct.username_secret_id) or ""
+            x["account"]["username_hint"] = (u[:2] + "*" * max(len(u) - 2, 2)) if u else ""
         out.append(x)
     return out
 
@@ -328,7 +355,10 @@ def add_env(project_id: int, body: EnvironmentIn, db: Session = Depends(get_db))
     host = re.sub(r"^https?://", "", body.base_url).split("/")[0].lower()
     if PROD_HINT.search(host + ".") or any(host.startswith(b) for b in settings.blocked_hosts if b):
         raise HTTPException(400, f"{host} looks like a production host. SpecPilot runs only on test, QA or staging environments.")
-    e = Environment(project_id=project_id, **body.model_dump())
+    data = body.model_dump()
+    if data["allow_irreversible"] is None:
+        data["allow_irreversible"] = default_irreversible(body.kind)
+    e = Environment(project_id=project_id, **data)
     db.add(e)
     db.flush()
     record(db, "environment_added", project_id, name=e.name, url=e.base_url, kind=e.kind)
@@ -342,7 +372,24 @@ def update_env(project_id: int, env_id: int, body: EnvironmentIn, db: Session = 
     if not e or e.project_id != project_id:
         raise HTTPException(404, "Environment not found")
     for k, v in body.model_dump().items():
+        if k == "allow_irreversible" and v is None:
+            v = default_irreversible(body.kind)
         setattr(e, k, v)
+    db.commit()
+    return to_dict(e)
+
+
+class EnvSwitch(BaseModel):
+    allow_irreversible: bool
+
+
+@router.patch("/{project_id}/environments/{env_id}/full-journey")
+def set_full_journey(project_id: int, env_id: int, body: EnvSwitch, db: Session = Depends(get_db)):
+    e = db.get(Environment, env_id)
+    if not e or e.project_id != project_id:
+        raise HTTPException(404, "Environment not found")
+    e.allow_irreversible = body.allow_irreversible
+    record(db, "full_journey_switched", project_id, environment=e.name, on=body.allow_irreversible)
     db.commit()
     return to_dict(e)
 
@@ -367,20 +414,69 @@ def set_account(project_id: int, env_id: int, body: AccountIn, db: Session = Dep
     acct = db.scalar(select(TestAccountRef).where(TestAccountRef.environment_id == e.id)) or TestAccountRef(environment_id=e.id, label=body.label)
     acct.label = body.label
 
+    replaced: list[int] = []
+
     def put(old_id, kind, value, expires=None):
         if not value:
-            return old_id
+            return old_id  # blank keeps the saved value
         if old_id:
-            old = db.get(Secret, old_id)
-            if old:
-                db.delete(old)
+            replaced.append(old_id)  # deleted once the account points at the new secret
         return store_secret(db, kind, f"{e.name}:{kind}", value, project_id=project_id, environment_id=e.id, expires_at=expires).id
 
     acct.username_secret_id = put(acct.username_secret_id, "username", body.username)
     acct.password_secret_id = put(acct.password_secret_id, "password", body.password)
     acct.totp_secret_id = put(acct.totp_secret_id, "totp", body.totp_secret.replace(" ", ""))
     acct.storage_state_secret_id = put(acct.storage_state_secret_id, "storage_state", body.storage_state, datetime.now(timezone.utc) + timedelta(days=body.storage_state_days))
+    if body.card_number or body.card_expiry or body.card_cvv or body.card_name:
+        from ..payments import card_for_env, pack, validate_card
+
+        # Update: a blank card field keeps the saved value, so the user can change only the expiry or the CVV.
+        saved = card_for_env(db, e.id)
+        number = body.card_number or saved.get("number", "")
+        expiry = body.card_expiry or saved.get("expiry", "")
+        cvv = body.card_cvv or saved.get("cvv", "")
+        name = body.card_name or saved.get("name", "")
+        if not number:
+            raise HTTPException(400, "Enter the test card number first.")
+        problem = validate_card(number, expiry, cvv)
+        if problem:
+            raise HTTPException(400, problem)
+        for old in db.scalars(select(Secret).where(Secret.environment_id == e.id, Secret.kind == "payment_card")):
+            db.delete(old)
+        store_secret(db, "payment_card", f"{e.name}:payment_card", pack(number, expiry, cvv, name), project_id=project_id, environment_id=e.id)
     db.add(acct)
-    record(db, "test_account_saved", project_id, environment=e.name, fields=[k for k in ("username", "password", "totp_secret", "storage_state") if getattr(body, k)])
+    db.flush()
+    for sid in replaced:
+        old = db.get(Secret, sid)
+        if old:
+            db.delete(old)
+    record(db, "test_account_saved", project_id, environment=e.name,
+           fields=[k for k in ("username", "password", "totp_secret", "storage_state", "card_number", "card_expiry", "card_cvv", "card_name") if getattr(body, k)])
+    db.commit()
+    return {"ok": True}
+
+
+@router.delete("/{project_id}/environments/{env_id}/account")
+def remove_account(project_id: int, env_id: int, part: str = "all", db: Session = Depends(get_db)):
+    """Delete saved secrets: part=card (test card), account (sign-in details) or all."""
+    e = db.get(Environment, env_id)
+    if not e or e.project_id != project_id:
+        raise HTTPException(404, "Environment not found")
+    if part not in ("card", "account", "all"):
+        raise HTTPException(400, "part must be card, account or all")
+    if part in ("card", "all"):
+        for old in db.scalars(select(Secret).where(Secret.environment_id == e.id, Secret.kind == "payment_card")):
+            db.delete(old)
+    if part in ("account", "all"):
+        acct = db.scalar(select(TestAccountRef).where(TestAccountRef.environment_id == e.id))
+        if acct:
+            ids = [sid for sid in (acct.username_secret_id, acct.password_secret_id, acct.totp_secret_id, acct.storage_state_secret_id) if sid]
+            db.delete(acct)
+            db.flush()  # the account row points at the secrets, so it goes first
+            for sid in ids:
+                old = db.get(Secret, sid)
+                if old:
+                    db.delete(old)
+    record(db, "test_account_removed", project_id, environment=e.name, part=part)
     db.commit()
     return {"ok": True}

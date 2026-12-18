@@ -220,6 +220,8 @@ def save_items(db: Session, project: Project, items: list[dict], derived: bool, 
     return saved
 
 
+from ..field_rules import KIND_NAMES, invalid_values, kind_of  # noqa: E402
+
 EXPLORE_REF = "exploration: "
 
 SYSTEM_EXPLORE = """You are a senior QA analyst. There are no requirement documents.
@@ -270,12 +272,15 @@ def offline_from_exploration(pages: list, login_flow: dict | None = None) -> lis
     seen_actions: set[str] = set()
     seen_components: set[str] = set()
 
-    def add(module, kind, feature, title, desc, conf, ref):
+    def add(module, kind, feature, title, desc, conf, ref, details=None):
         t = title.strip()
         if t.lower() in seen_titles:
             return
         seen_titles.add(t.lower())
-        items.append({"kind": kind, "module": module, "feature": feature, "title": t[:300], "description": desc, "source_ref": ref, "confidence": conf})
+        item = {"kind": kind, "module": module, "feature": feature, "title": t[:300], "description": desc, "source_ref": ref, "confidence": conf}
+        if details:
+            item["details"] = details
+        items.append(item)
 
     for pg in pages:
         module = _page_title(pg)
@@ -377,6 +382,13 @@ def offline_from_exploration(pages: list, login_flow: dict | None = None) -> lis
                 a("business_rule", label, f"{label} is optional", f"The form can be submitted with {label} left empty.", 0.5)
             if dt in ("email", "url", "tel", "number", "date"):
                 a("business_rule", label, f"{label} accepts only a valid {dt}", f"An invalid {dt} in {label} is rejected with a message. A valid {dt} is accepted.", 0.75)
+            fkind = kind_of(f)
+            if fkind:
+                vals = invalid_values(fkind, f)
+                add(module, "business_rule", label, f"{label} rejects invalid {KIND_NAMES[fkind]} values",
+                    f"The {label} field rejects each standard invalid {KIND_NAMES[fkind]} input with a clear message: "
+                    + "; ".join(x["name"] for x in vals) + ".", 0.75, ref,
+                    {"field_rules": fkind, "field": {k: f.get(k) for k in ("label", "name", "data_type", "kind", "required", "maxlength", "minlength", "min", "max", "step", "placeholder") if f.get(k) not in (None, "")}})
             if f.get("min") or f.get("max"):
                 a("business_rule", label, f"{label} must be between {f.get('min') or 'no minimum'} and {f.get('max') or 'no maximum'}",
                   "Values just below the minimum and just above the maximum are rejected. The boundary values themselves are accepted.", 0.8)
@@ -460,6 +472,22 @@ def offline_from_exploration(pages: list, login_flow: dict | None = None) -> lis
     return items
 
 
+def journey_requirements(journeys: list[dict]) -> list[dict]:
+    """One end-to-end requirement for each journey recorded with Full journey on."""
+    out = []
+    for i, j in enumerate(journeys):
+        if not j.get("completed"):
+            continue
+        actions = [s.get("label") for s in j.get("steps", []) if s.get("action") in ("click", "select", "check") and s.get("label")]
+        out.append({
+            "kind": "requirement", "module": "End-to-end", "feature": "End-to-end journey", "title": j.get("name", f"Full journey {i + 1}"),
+            "description": ("A signed-in user can complete the whole flow through " + " > ".join(j.get("screens") or []) +
+                            f" and reach '{j.get('final_heading') or j.get('final_path')}'. Key actions: " + "; ".join(actions[:12]) + "."),
+            "source_ref": f"{EXPLORE_REF}journey {i + 1}", "confidence": 0.9, "details": {"journey": i},
+        })
+    return out
+
+
 def run_from_exploration(db: Session, project: Project, ai: AILayer, progress=lambda p, m="": None) -> dict:
     from ..models import PageObject
 
@@ -468,6 +496,7 @@ def run_from_exploration(db: Session, project: Project, ai: AILayer, progress=la
         raise ValueError("Explore the application first. Open the Exploration tab and click Start exploration.")
     progress(20, f"Reading {len(pages)} explored screen(s)")
     base = offline_from_exploration(pages, (project.settings or {}).get("login_flow"))
+    base += journey_requirements((project.settings or {}).get("journeys") or [])
     report: dict = {"used": False}
     if not ai.is_offline("test_design"):
         summary = []

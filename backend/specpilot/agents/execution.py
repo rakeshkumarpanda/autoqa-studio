@@ -113,6 +113,13 @@ def _env_for_run(db: Session, project: Project, env: Environment | None, run: Ru
                 if val:
                     e[var] = val
                     secrets.append(val)
+        from ..payments import CARD_ENV, card_for_env
+
+        for part, var in CARD_ENV.items():
+            val = card_for_env(db, env.id).get(part, "")
+            if val:
+                e[var] = val
+                secrets.append(val)
         token = runtime.new_run_token(project.id, env.name, env.otp_wait_seconds)
         e["SPECPILOT_URL"] = settings.public_url
         e["SPECPILOT_RUN_TOKEN"] = token

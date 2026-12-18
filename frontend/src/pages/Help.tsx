@@ -58,6 +58,9 @@ const SECTIONS: Section[] = [
       'Repositories: paste the dev repo URL with role "dev", or your existing QA framework repo with role "qa", then click "Add and index".',
       'Test environments (allowlist): click "Add environment", enter a name and the Base URL of the test site. SpecPilot never visits a site that is not on this list, and never production.',
       'On that environment, click "Set test account", enter the Username and Password, choose the OTP method if the site sends a code, then click "Save account". The details are encrypted and never sent to the AI.',
+      'Full journey: the "Full journey" switch on each environment lets exploration and tests finish the whole flow, such as placing an order and reaching the confirmation page. It is on by default for test, QA and dev, off for staging and UAT, and never allowed on production.',
+      'Test card: for payment steps, enter a sandbox test card (for example 4242 4242 4242 4242) with expiry, CVV and name on card in the same form. Real cards are refused. Card values are encrypted and reach the tests only as SP_CARD_* variables.',
+      'To change saved details, click "Update account and card", type only the values you want to change and click "Save changes". A blank field keeps the saved value. Use "Delete sign-in details" or "Delete test card" to remove them.',
       'Postman collection: upload it here for API testing.',
       'Excel test case template (optional): upload your company template so exports use your columns.',
     ],
@@ -94,6 +97,7 @@ const SECTIONS: Section[] = [
     steps: [
       'Click "Generate test cases" if you did not create them in step 6. Only approved requirements are used.',
       'Open a test case to read its steps, test data and expected result.',
+      'Every text (name), email, mobile number, number, date and file upload field gets the standard invalid value checklist, one test case per value, for example "username@@domain.com" or "29 February in a non leap year". Values whose rule depends on the business (such as country mobile prefixes) are marked manual so a person confirms the rule first.',
       'Mark each one Approve, Modify or Reject. Only approved and modified ones become scripts.',
       'Click "Export to Excel" to share them. The number on the button shows how many test cases will be exported.',
       'After an offline review, use "Import reviewed Excel".',

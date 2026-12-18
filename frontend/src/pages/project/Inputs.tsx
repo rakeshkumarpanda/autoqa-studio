@@ -200,7 +200,7 @@ function RepoRow({ repo, projectId, onChange }: { repo: any; projectId: number; 
 function Environments({ project, reload }: TabProps) {
   const base = `${P(project.id)}/environments`;
   const { data: envs, reload: reloadEnvs } = useData<any[]>(base);
-  const [f, setF] = useState({ name: 'QA', base_url: project.app_url ? new URL(project.app_url).origin : '', kind: 'qa', otp_method: 'manual', otp_wait_seconds: 180, max_login_attempts: 2, allow_irreversible: false });
+  const [f, setF] = useState({ name: 'QA', base_url: project.app_url ? new URL(project.app_url).origin : '', kind: 'qa', otp_method: 'manual', otp_wait_seconds: 180, max_login_attempts: 2, allow_irreversible: true });
   const [err, setErr] = useState('');
   const add = async () => {
     setErr('');
@@ -218,7 +218,7 @@ function Environments({ project, reload }: TabProps) {
       <div className="row">
         <input style={{ width: 120 }} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} aria-label="Environment name" placeholder="Name" />
         <input style={{ flex: 1, minWidth: 240 }} value={f.base_url} onChange={(e) => setF({ ...f, base_url: e.target.value })} aria-label="Base URL" placeholder="https://qa.example.com" />
-        <select style={{ width: 110 }} value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })} aria-label="Kind">
+        <select style={{ width: 110 }} value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value, allow_irreversible: ['test', 'qa', 'dev'].includes(e.target.value) })} aria-label="Kind">
           {['test', 'qa', 'staging', 'uat', 'dev'].map((k) => (
             <option key={k}>{k}</option>
           ))}
@@ -230,7 +230,7 @@ function Environments({ project, reload }: TabProps) {
           <option value="none">No OTP</option>
         </select>
         <label className="inline small">
-          <input type="checkbox" checked={f.allow_irreversible} onChange={(e) => setF({ ...f, allow_irreversible: e.target.checked })} /> Allow irreversible actions
+          <input type="checkbox" checked={f.allow_irreversible} onChange={(e) => setF({ ...f, allow_irreversible: e.target.checked })} /> Full journey (place orders, pay with a test card)
         </label>
         <button className="primary" onClick={add}>
           Add environment
@@ -246,53 +246,109 @@ function Environments({ project, reload }: TabProps) {
 
 function EnvRow({ env, projectId, onChange }: { env: any; projectId: number; onChange: () => void }) {
   const [open, setOpen] = useState(false);
-  const [a, setA] = useState({ label: 'Test user', username: '', password: '', totp_secret: '' });
+  const [a, setA] = useState({ label: 'Test user', username: '', password: '', totp_secret: '', card_number: '', card_expiry: '', card_cvv: '', card_name: '' });
   const [msg, setMsg] = useState('');
+  const [err, setErr] = useState('');
   const save = async () => {
-    await api.put(`${P(projectId)}/environments/${env.id}/account`, a);
-    setA({ ...a, username: '', password: '', totp_secret: '' });
-    setMsg('Saved to the encrypted secret store.');
+    setErr('');
+    try {
+      await api.put(`${P(projectId)}/environments/${env.id}/account`, a);
+      setA({ ...a, username: '', password: '', totp_secret: '', card_number: '', card_expiry: '', card_cvv: '', card_name: '' });
+      setMsg('Saved to the encrypted secret store.');
+      onChange();
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
+  const toggleJourney = async (on: boolean) => {
+    await api.patch(`${P(projectId)}/environments/${env.id}/full-journey`, { allow_irreversible: on });
     onChange();
   };
+  const remove = async (part: 'card' | 'account') => {
+    const what = part === 'card' ? 'the saved test card' : 'the saved sign-in details';
+    if (!window.confirm(`Delete ${what} for ${env.name}? This cannot be undone.`)) return;
+    setErr('');
+    try {
+      await api.del(`${P(projectId)}/environments/${env.id}/account?part=${part}`);
+      setMsg(part === 'card' ? 'Test card deleted.' : 'Sign-in details deleted.');
+      onChange();
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
   const acct = env.account;
+  const hasAccount = !!(acct && (acct.username || acct.password || acct.totp));
+  const saved = 'Saved. Leave blank to keep it';
   return (
     <div className="card" style={{ marginTop: 12 }}>
       <div className="row">
         <strong>{env.name}</strong> <span>{env.base_url}</span> <Badge value={env.kind} /> <span className="chip">OTP {env.otp_method}</span>
+        <label className="inline small" title="When on, exploration and tests complete the whole journey on this environment: place orders and pay with the sandbox test card. Never allowed on production.">
+          <input type="checkbox" checked={!!env.allow_irreversible} onChange={(e) => toggleJourney(e.target.checked)} /> Full journey
+        </label>
+        {env.card && <span className="chip">Test card {env.card}</span>}
         <span className="small muted">
-          Account: {acct ? `${acct.label} (${[acct.username && 'username', acct.password && 'password', acct.totp && 'TOTP'].filter(Boolean).join(', ') || 'empty'})` : 'none, you will be asked at runtime'}
+          Account: {acct ? `${acct.label}${acct.username_hint ? ' ' + acct.username_hint : ''} (${[acct.username && 'username', acct.password && 'password', acct.totp && 'TOTP'].filter(Boolean).join(', ') || 'empty'})` : 'none, you will be asked at runtime'}
         </span>
         <span className="spacer" />
         <button className="small" onClick={() => setOpen(!open)}>
-          {open ? 'Close' : 'Set test account'}
+          {open ? 'Close' : hasAccount || env.card ? 'Update account and card' : 'Set test account'}
         </button>
         <button className="small danger" onClick={async () => { await api.del(`${P(projectId)}/environments/${env.id}`); onChange(); }}>
           Remove
         </button>
       </div>
       {open && (
-        <div className="grid3" style={{ marginTop: 10 }}>
-          <Field label="Label">
-            <input value={a.label} onChange={(e) => setA({ ...a, label: e.target.value })} />
-          </Field>
-          <Field label="Username">
-            <input autoComplete="off" value={a.username} onChange={(e) => setA({ ...a, username: e.target.value })} />
-          </Field>
-          <Field label="Password">
-            <input type="password" autoComplete="new-password" value={a.password} onChange={(e) => setA({ ...a, password: e.target.value })} />
-          </Field>
-          {env.otp_method === 'totp' && (
-            <Field label="TOTP secret" hint="The base32 secret from the authenticator setup. Codes are made at runtime.">
-              <input type="password" autoComplete="off" value={a.totp_secret} onChange={(e) => setA({ ...a, totp_secret: e.target.value })} />
+        <>
+          <p className="small muted" style={{ marginTop: 10 }}>
+            Saved values are encrypted and never shown again. To change one, type the new value. A blank field keeps the saved value.
+          </p>
+          <div className="grid3">
+            <Field label="Label">
+              <input value={a.label} onChange={(e) => setA({ ...a, label: e.target.value })} />
             </Field>
-          )}
-          <div className="row">
-            <button className="primary" onClick={save}>
-              Save account
-            </button>
-            <span className="small ok">{msg}</span>
+            <Field label="Username">
+              <input autoComplete="off" value={a.username} onChange={(e) => setA({ ...a, username: e.target.value })} placeholder={acct?.username ? `${acct.username_hint || ''} ${saved}`.trim() : ''} />
+            </Field>
+            <Field label="Password">
+              <input type="password" autoComplete="new-password" value={a.password} onChange={(e) => setA({ ...a, password: e.target.value })} placeholder={acct?.password ? saved : ''} />
+            </Field>
+            {env.otp_method === 'totp' && (
+              <Field label="TOTP secret" hint="The base32 secret from the authenticator setup. Codes are made at runtime.">
+                <input type="password" autoComplete="off" value={a.totp_secret} onChange={(e) => setA({ ...a, totp_secret: e.target.value })} placeholder={acct?.totp ? saved : ''} />
+              </Field>
+            )}
+            <Field label="Test card number" hint="Sandbox cards only, for example 4242 4242 4242 4242. Real cards are refused.">
+              <input autoComplete="off" inputMode="numeric" value={a.card_number} onChange={(e) => setA({ ...a, card_number: e.target.value })} placeholder={env.card ? `${env.card} ${saved}` : '4242 4242 4242 4242'} />
+            </Field>
+            <Field label="Card expiry (MM/YY)">
+              <input autoComplete="off" value={a.card_expiry} onChange={(e) => setA({ ...a, card_expiry: e.target.value })} placeholder={env.card_info?.expiry ? saved : '12/30'} />
+            </Field>
+            <Field label="Card CVV">
+              <input type="password" autoComplete="off" value={a.card_cvv} onChange={(e) => setA({ ...a, card_cvv: e.target.value })} placeholder={env.card_info?.cvv ? saved : '123'} />
+            </Field>
+            <Field label="Name on card">
+              <input autoComplete="off" value={a.card_name} onChange={(e) => setA({ ...a, card_name: e.target.value })} placeholder={env.card_info?.name ? saved : 'Test User'} />
+            </Field>
           </div>
-        </div>
+          <div className="row" style={{ marginTop: 8 }}>
+            <button className="primary" onClick={save}>
+              {hasAccount || env.card ? 'Save changes' : 'Save account'}
+            </button>
+            {hasAccount && (
+              <button className="small danger" onClick={() => remove('account')}>
+                Delete sign-in details
+              </button>
+            )}
+            {env.card && (
+              <button className="small danger" onClick={() => remove('card')}>
+                Delete test card
+              </button>
+            )}
+            <span className="small ok">{msg}</span>
+            <ErrorText text={err} />
+          </div>
+        </>
       )}
     </div>
   );

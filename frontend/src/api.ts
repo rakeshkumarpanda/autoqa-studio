@@ -28,6 +28,8 @@ export const api = {
     fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) }).then((r) => handle<T>(r)),
   put: <T = any>(url: string, body: unknown) =>
     fetch(url, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then((r) => handle<T>(r)),
+  patch: <T = any>(url: string, body: unknown) =>
+    fetch(url, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then((r) => handle<T>(r)),
   del: <T = any>(url: string) => fetch(url, { method: 'DELETE' }).then((r) => handle<T>(r)),
   upload: <T = any>(url: string, form: FormData) => fetch(url, { method: 'POST', body: form }).then((r) => handle<T>(r)),
 };

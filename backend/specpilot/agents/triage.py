@@ -25,6 +25,8 @@ RULES: list[tuple[str, re.Pattern[str], str]] = [
 ]
 
 VALUE_MISMATCH = re.compile(r"(AssertionError|AssertionFailedError|ComparisonFailure|expect\(|Expect \")[\s\S]{0,6000}(Actual value|unexpected value|but was|but found|Received( string| value)?:|expected:<|Expected: )", re.I)
+# The rejection check: error message selectors plus the browser's own :invalid state.
+NO_REJECTION = re.compile(r"(\.field-error|\.invalid-feedback)[\s\S]{0,300}(input|textarea|select):invalid", re.I)
 ELEMENT_MISSING = re.compile(r"resolved to 0 elements|element\(s\) not found|element not found|NoSuchElement|Unable to locate element|Expected to find element|Timed out retrying.*(cy\.get|find)", re.I)
 
 
@@ -36,8 +38,11 @@ def classify(message: str, attempts: list[str] | None = None, unattended: bool =
     text = message or ""
     # An assertion that found its element but saw a different value is about the app,
     # even though the call log mentions locators.
-    if VALUE_MISMATCH.search(text) and not ELEMENT_MISSING.search(text) and not RULES[0][1].search(text):
+    if VALUE_MISMATCH.search(text) and not ELEMENT_MISSING.search(text) and not RULES[0][1].search(text) and not RULES[1][1].search(text):
         return "product_defect", "The app showed a different value than the expected result"
+    # A negative test waited for a validation message and none appeared: the app accepted invalid input.
+    if NO_REJECTION.search(text) and ELEMENT_MISSING.search(text) and not re.search(r"Precondition not met|SPECPILOT_BLOCKED", text):
+        return "product_defect", "The app accepted an invalid value: no validation message appeared. Confirm the rule, then raise a defect."
     for cls, pat, reason in RULES:
         if pat.search(text):
             if cls == "blocked" and unattended:
