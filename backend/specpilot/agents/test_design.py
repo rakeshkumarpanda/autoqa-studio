@@ -220,6 +220,11 @@ def generate(db: Session, project: Project, ai: AILayer, keys: list[str] | None 
         if old.requirement_key in keys_set:
             db.delete(old)
     db.flush()
+    # A reviewed case that is still there is not created again, so pressing Generate twice adds no copies.
+    def _norm(t: str) -> str:
+        return re.sub(r"\W+", " ", (t or "").lower()).strip()
+    kept = {(k, _norm(t)) for k, t in db.execute(select(TestCase.requirement_key, TestCase.title).where(TestCase.project_id == project.id))}
+    cases = [c for c in cases if (str(c.get("requirement_key", "")), _norm(str(c.get("title", "")))) not in kept]
     existing = [int(k.split("-")[-1]) for k in db.scalars(select(TestCase.key).where(TestCase.project_id == project.id)) if k.split("-")[-1].isdigit()]
     n = max(existing or [0])
     derived_keys = {r.key for r in reqs if r.derived}

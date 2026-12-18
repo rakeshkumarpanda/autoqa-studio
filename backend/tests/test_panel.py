@@ -80,3 +80,37 @@ def test_panel_runs_inside_requirements_and_test_design():
         assert out["panel"]["used"] and out["panel"]["kept"] >= 3
         found = [c for c in db.query(TestCase).filter_by(project_id=p.id) if c.comments.startswith("Found by")]
         assert found
+
+
+def test_generate_twice_adds_no_copies_of_reviewed_cases():
+    from specpilot.agents import requirements, test_design
+    from specpilot.db import SessionLocal, init_db
+    from specpilot.models import PageObject, Project, Requirement, TestCase
+
+    class Offline(FakeAI):
+        def is_offline(self, task):
+            return True
+
+        def complete_json(self, task, system, prompt, offline):
+            return offline()
+
+    init_db()
+    with SessionLocal() as db:
+        p = Project(name="Twice", app_type="web", app_url="http://localhost:8001/", settings={"agent_panel": False})
+        db.add(p)
+        db.flush()
+        db.add(PageObject(project_id=p.id, name="Home", url="http://localhost:8001/", elements=[{"label": "Email", "kind": "input", "data_type": "email", "required": True}], network=[]))
+        db.flush()
+        ai = Offline()
+        requirements.run_from_exploration(db, p, ai)
+        for r in db.query(Requirement).filter_by(project_id=p.id):
+            r.status = "approved"
+        db.flush()
+        test_design.generate(db, p, ai)
+        first = db.query(TestCase).filter_by(project_id=p.id).all()
+        assert first
+        for c in first:
+            c.decision, c.status = "Approve", "Approved"
+        db.flush()
+        test_design.generate(db, p, ai)
+        assert db.query(TestCase).filter_by(project_id=p.id).count() == len(first)
