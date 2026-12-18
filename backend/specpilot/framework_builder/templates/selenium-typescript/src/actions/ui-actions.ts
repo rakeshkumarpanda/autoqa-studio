@@ -45,6 +45,19 @@ export class UiActions {
     }, this.timeoutMs, `Element ${String(target)} is still visible`);
   }
 
+  /** Waits until the element's text matches, for values that change after an action (counters, totals). */
+  async waitForText(target: Target, expected: string | RegExp): Promise<string> {
+    let last = '';
+    await this.driver.wait(async () => {
+      const found = await this.driver.findElements(this.by(target));
+      last = found.length ? (await found[0].getText().catch(() => '')).trim() : '';
+      return expected instanceof RegExp ? expected.test(last) : last === expected;
+    }, this.timeoutMs, `Text of ${String(target)} did not become ${String(expected)}`).catch((error: Error) => {
+      throw new Error(`${error.message}. Last text: "${last}"`);
+    });
+    return last;
+  }
+
   async waitForUrl(part: string | RegExp): Promise<void> {
     await this.driver.wait(part instanceof RegExp ? until.urlMatches(part) : until.urlContains(part), this.timeoutMs, `URL did not match ${String(part)}`);
   }
@@ -71,13 +84,25 @@ export class UiActions {
   // Mouse and keyboard
   async click(target: Target): Promise<void> {
     const element = await this.waitForClickable(target);
+    // Pages with smooth scrolling move while the driver clicks, so the click can land on the wrong spot.
+    // Moving the element to the middle of the screen first, without animation, avoids that.
+    await this.driver.executeScript('arguments[0].scrollIntoView({block: "center", behavior: "instant"});', element);
     try {
       await element.click();
     } catch (error) {
-      // Another element covered the target, for example a sticky header. Scroll and try once more.
+      // Another element covers the target, for example a sticky header, or the page is still scrolling.
+      // Bring it to the middle of the screen and keep trying until the timeout.
       if (!/intercepted|not clickable/i.test((error as Error).message)) throw error;
       await this.scrollIntoView(target);
-      await element.click();
+      await this.driver.wait(async () => {
+        try {
+          await (await this.waitForClickable(target)).click();
+          return true;
+        } catch (retryError) {
+          if (/intercepted|not clickable/i.test((retryError as Error).message)) return false;
+          throw retryError;
+        }
+      }, this.timeoutMs, `Element ${String(target)} stayed covered by another element`);
     }
   }
 
@@ -106,7 +131,7 @@ export class UiActions {
   }
 
   async scrollIntoView(target: Target): Promise<void> {
-    await this.driver.executeScript('arguments[0].scrollIntoView({block: "center"});', await this.driver.findElement(this.by(target)));
+    await this.driver.executeScript('arguments[0].scrollIntoView({block: "center", behavior: "instant"});', await this.driver.findElement(this.by(target)));
   }
 
   async scrollToBottom(): Promise<void> {

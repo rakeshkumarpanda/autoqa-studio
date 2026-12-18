@@ -1,5 +1,6 @@
 const { defineConfig } = require('cypress');
-const { config } = require('./src/config/config');
+const { config, setting } = require('./src/config/config');
+const { readCsv } = require('./src/utils/files/csv-utils');
 const { applyLaunchOptions } = require('./src/browser/browser-factory');
 const { fileTasks } = require('./src/reporting/file-tasks');
 const { writeCypressReport } = require('./src/reporting/cypress-reporter');
@@ -26,11 +27,17 @@ module.exports = defineConfig({
   env: {
     TEST_USERNAME: config.username,
     TEST_PASSWORD: config.password,
+    // Sample only (cypress/e2e/sample-shop). Remove with that folder.
+    SAMPLE_USERNAME: setting('SAMPLE_USERNAME'),
+    SAMPLE_PASSWORD: setting('SAMPLE_PASSWORD'),
   },
   // Public values. Tests read them with Cypress.expose('LOGIN_PATH').
   expose: {
     LOGIN_PATH: process.env.LOGIN_PATH ?? '',
     HAS_TEST_ACCOUNT: Boolean(config.username),
+    // Sample only (cypress/e2e/sample-shop). Remove with that folder.
+    SAMPLE_APP_URL: setting('SAMPLE_APP_URL'),
+    SAMPLE_PRODUCTS: readCsv('test-data/sample-shop-products.csv'),
     grepFilterSpecs: true,
     grepOmitFiltered: true,
   },

@@ -183,6 +183,13 @@ BASE_URL={url}
 BROWSER={browser}
 HEADLESS=true
 TIMEOUT_MS=30000
+
+# The sample tests in the sample-shop folders run against a public practice shop.
+# testuser / Test@123 is the shop's published practice account, not a secret.
+# Remove these three lines together with the sample-shop folders when you no longer need them.
+SAMPLE_APP_URL=https://automation-practice-lab.onrender.com/e2e-shop/
+SAMPLE_USERNAME=testuser
+SAMPLE_PASSWORD=Test@123
 """
 
 ENV_EXAMPLE = """# Copy this file to .env for local secrets. .env is never committed.
@@ -226,7 +233,7 @@ def _generated(o: BuildOptions) -> dict[str, str]:
         ".env.example": ENV_EXAMPLE.format(browser=o.browser),
         "test-data/users.json": json.dumps({"standardUser": {"usernameEnv": "TEST_USERNAME", "passwordEnv": "TEST_PASSWORD"},
                                             "newCustomer": {"firstName": "Asha", "lastName": "Rao", "city": "Pune"}}, indent=2) + "\n",
-        "test-data/products.csv": "name,price,quantity\nNotebook,4.50,2\nPen,1.20,10\n",
+        "test-data/sample-shop-products.csv": "id,name,price\n104,Classic Cotton T-Shirt,15.99\n108,Steel Water Bottle,18.00\n",
         "README.md": docs.readme(o),
         "STANDARDS.md": docs.standards(o),
     }
@@ -249,13 +256,13 @@ def _node_files(o: BuildOptions) -> dict[str, str]:
         dev["typescript"] = V["typescript"]
     if o.tool == "playwright":
         dev["@playwright/test"] = V["playwright_npm"]
-        scripts = {"test": "playwright test", "test:smoke": "playwright test --grep @smoke", "test:regression": "playwright test --grep @regression",
+        scripts = {"test": "playwright test", "test:smoke": "playwright test --grep @smoke", "test:regression": "playwright test --grep @regression", "test:sample": "playwright test --grep @sample",
                    "test:headed": "playwright test --headed", "test:all-browsers": "cross-env BROWSER=all playwright test", "install:browsers": "playwright install --with-deps"}
         dev["cross-env"] = "10.1.0"
     elif o.tool == "cypress":
         dev["cypress"] = V["cypress"]
         dev["@cypress/grep"] = V["cypress_grep"]
-        scripts = {"test": "cypress run", "test:smoke": "cypress run --expose grep=@smoke", "test:regression": "cypress run --expose grep=@regression",
+        scripts = {"test": "cypress run", "test:smoke": "cypress run --expose grep=@smoke", "test:regression": "cypress run --expose grep=@regression", "test:sample": "cypress run --expose grep=@sample",
                    "test:headed": "cypress run --headed", "open": "cypress open"}
     else:
         dev["mocha"] = V["mocha"]
@@ -264,7 +271,7 @@ def _node_files(o: BuildOptions) -> dict[str, str]:
             dev["tsx"] = V["tsx"]
             dev["@types/mocha"] = V["types_mocha"]
             dev["@types/selenium-webdriver"] = "4.35.7"
-        scripts = {"test": "mocha", "test:smoke": "mocha --grep @smoke", "test:regression": "mocha --grep @regression",
+        scripts = {"test": "mocha", "test:smoke": "mocha --grep @smoke", "test:regression": "mocha --grep @regression", "test:sample": "mocha --grep @sample",
                    "test:headed": "cross-env HEADLESS=false mocha"}
         dev["cross-env"] = "10.1.0"
     if ts:
@@ -358,6 +365,7 @@ addopts = -ra --strict-markers -p framework.reporting.pytest_plugin
 markers =
     smoke: quick checks of the main paths
     regression: full checks
+    sample: sample tests on the public practice shop (delete with tests/sample_shop)
 """
 
 NO_SLEEP_PY = '''"""Fails the build when a test waits a fixed time. Wait for an element, a URL or a response instead."""
@@ -416,14 +424,21 @@ dependencies {{
 test {{
     useTestNG() {{
         suites 'src/test/resources/testng.xml'
-        def groups = System.getProperty('groups')
-        if (groups) includeGroups groups
     }}
     // Pass settings such as -Denv=qa -Dbrowser=firefox to the tests.
-    systemProperties System.getProperties().findAll {{ k, v -> k.toString() in ['env', 'browser', 'headless', 'baseUrl', 'gridUrl', 'retries'] }}
+    systemProperties System.getProperties().findAll {{ k, v -> k.toString() in ['env', 'browser', 'headless', 'baseUrl', 'gridUrl', 'retries', 'groups'] }}
     testLogging {{ events 'passed', 'skipped', 'failed'; exceptionFormat 'full' }}
     outputs.upToDateWhen {{ false }}
 }}
+"""
+        if o.tool == "playwright":
+            out["build.gradle"] += """
+// Downloads the Playwright browsers and their system libraries: gradle installBrowsers
+tasks.register('installBrowsers', JavaExec) {
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'com.microsoft.playwright.CLI'
+    args 'install', '--with-deps', 'chromium'
+}
 """
         out["settings.gradle"] = f"rootProject.name = '{o.project_name}'\n"
     else:
@@ -445,8 +460,6 @@ test {{
   <properties>
     <maven.compiler.release>21</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-    <!-- Run one suite with: mvn test -Dgroups=smoke -->
-    <groups></groups>
   </properties>
 
   <dependencies>
@@ -463,7 +476,6 @@ test {{
           <suiteXmlFiles>
             <suiteXmlFile>src/test/resources/testng.xml</suiteXmlFile>
           </suiteXmlFiles>
-          <groups>${{groups}}</groups>
           <trimStackTrace>false</trimStackTrace>
         </configuration>
       </plugin>

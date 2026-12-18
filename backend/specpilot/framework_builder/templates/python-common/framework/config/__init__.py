@@ -1,1 +1,1 @@
-from .config import Config, config, masked, require_setting  # noqa: F401
+from .config import Config, config, masked, require_setting, setting  # noqa: F401

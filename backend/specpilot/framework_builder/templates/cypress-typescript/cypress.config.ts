@@ -1,5 +1,6 @@
 import { defineConfig } from 'cypress';
-import { config } from './src/config/config';
+import { config, setting } from './src/config/config';
+import { readCsv } from './src/utils/files/csv-utils';
 import { applyLaunchOptions } from './src/browser/browser-factory';
 import { fileTasks } from './src/reporting/file-tasks';
 import { writeCypressReport } from './src/reporting/cypress-reporter';
@@ -26,11 +27,17 @@ export default defineConfig({
   env: {
     TEST_USERNAME: config.username,
     TEST_PASSWORD: config.password,
+    // Sample only (cypress/e2e/sample-shop). Remove with that folder.
+    SAMPLE_USERNAME: setting('SAMPLE_USERNAME'),
+    SAMPLE_PASSWORD: setting('SAMPLE_PASSWORD'),
   },
   // Public values. Tests read them with Cypress.expose('LOGIN_PATH').
   expose: {
     LOGIN_PATH: process.env.LOGIN_PATH ?? '',
     HAS_TEST_ACCOUNT: Boolean(config.username),
+    // Sample only (cypress/e2e/sample-shop). Remove with that folder.
+    SAMPLE_APP_URL: setting('SAMPLE_APP_URL'),
+    SAMPLE_PRODUCTS: readCsv('test-data/sample-shop-products.csv'),
     grepFilterSpecs: true,
     grepOmitFiltered: true,
   },

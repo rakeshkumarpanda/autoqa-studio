@@ -49,12 +49,21 @@ class Config:
         return self.timeout_ms / 1000
 
 
-def _load() -> Config:
-    env_name = os.getenv("ENV") or os.getenv("TEST_ENV") or "qa"
+def _merged(env_name: str) -> dict[str, str]:
     merged: dict[str, str] = {}
     merged.update(_parse_env_file(ROOT / "environments" / f"{env_name}.env"))
     merged.update(_parse_env_file(ROOT / ".env"))
     merged.update({k: v for k, v in os.environ.items()})
+    return merged
+
+
+_ENV_NAME = os.getenv("ENV") or os.getenv("TEST_ENV") or "qa"
+_SETTINGS = _merged(_ENV_NAME)
+
+
+def _load() -> Config:
+    env_name = _ENV_NAME
+    merged = _SETTINGS
 
     def text(key: str, default: str = "") -> str:
         return merged.get(key, default) or default
@@ -91,6 +100,11 @@ config = _load()
 def masked() -> dict:
     """The settings with secrets hidden, safe to log or show in the report."""
     return {k: ("********" if re.search(r"pass|token|secret|key", k, re.I) and v else v) for k, v in asdict(config).items()}
+
+
+def setting(key: str, default: str = "") -> str:
+    """Reads any other setting by name, for keys of your own such as SAMPLE_APP_URL. Same order as the config."""
+    return _SETTINGS.get(key, "") or default
 
 
 def require_setting(name: str) -> str:

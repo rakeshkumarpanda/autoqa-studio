@@ -72,12 +72,24 @@ class UiActions:
     # Mouse and keyboard
     def click(self, target: Target) -> None:
         element = self.wait_for_clickable(target)
+        # Pages with smooth scrolling move while the driver clicks, so the click can land on the wrong spot.
+        # Moving the element to the middle of the screen first, without animation, avoids that.
+        self.driver.execute_script('arguments[0].scrollIntoView({block: "center", behavior: "instant"});', element)
         try:
             element.click()
         except ElementClickInterceptedException:
-            # Another element covered the target, for example a sticky header. Scroll and try once more.
+            # Another element covers the target, for example a sticky header, or the page is still scrolling.
+            # Bring it to the middle of the screen and keep trying until the timeout.
             self.scroll_into_view(target)
-            self.wait_for_clickable(target).click()
+
+            def clicked(_driver) -> bool:
+                try:
+                    self.wait_for_clickable(target).click()
+                    return True
+                except ElementClickInterceptedException:
+                    return False
+
+            self.wait.until(clicked, f"Element {target} stayed covered by another element")
 
     def js_click(self, target: Target) -> None:
         self.driver.execute_script("arguments[0].click();", self.wait_for_visible(target))
@@ -98,7 +110,7 @@ class UiActions:
         ActionChains(self.driver).send_keys(key).perform()
 
     def scroll_into_view(self, target: Target) -> None:
-        self.driver.execute_script('arguments[0].scrollIntoView({block: "center"});', self.driver.find_element(*self.by(target)))
+        self.driver.execute_script('arguments[0].scrollIntoView({block: "center", behavior: "instant"});', self.driver.find_element(*self.by(target)))
 
     def scroll_to_bottom(self) -> None:
         self.driver.execute_script("window.scrollTo(0, document.body.scrollHeight);")

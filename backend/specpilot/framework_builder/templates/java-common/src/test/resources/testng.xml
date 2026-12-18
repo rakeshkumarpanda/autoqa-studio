@@ -1,0 +1,14 @@
+<!DOCTYPE suite SYSTEM "https://testng.org/testng-1.0.dtd">
+<!-- Each test method gets its own browser, so methods run in parallel safely. -->
+<suite name="__PROJECT_NAME__" parallel="methods" thread-count="4">
+  <listeners>
+    <listener class-name="__PKG__.reporting.ReportListener"/>
+    <listener class-name="__PKG__.reporting.RetryTransformer"/>
+    <listener class-name="__PKG__.reporting.GroupFilter"/>
+  </listeners>
+  <test name="UI tests">
+    <packages>
+      <package name="__PKG__.tests.*"/>
+    </packages>
+  </test>
+</suite>

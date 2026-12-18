@@ -39,14 +39,14 @@ function parseEnvFile(file: string): Record<string, string> {
   return values;
 }
 
+const envName = process.env.ENV || process.env.TEST_ENV || 'qa';
+const merged: Record<string, string | undefined> = {
+  ...parseEnvFile(path.join(process.cwd(), 'environments', `${envName}.env`)),
+  ...parseEnvFile(path.join(process.cwd(), '.env')),
+  ...process.env,
+};
+
 function load(): FrameworkConfig {
-  const root = process.cwd();
-  const envName = process.env.ENV || process.env.TEST_ENV || 'qa';
-  const merged: Record<string, string | undefined> = {
-    ...parseEnvFile(path.join(root, 'environments', `${envName}.env`)),
-    ...parseEnvFile(path.join(root, '.env')),
-    ...process.env,
-  };
   const text = (key: string, fallback = ''): string => (merged[key] ?? fallback).toString();
   const num = (key: string, fallback: number): number => {
     const value = Number(merged[key]);
@@ -82,6 +82,12 @@ export function masked(): Record<string, unknown> {
     out[key] = /pass|token|secret|key/i.test(key) && value ? '********' : value;
   }
   return out;
+}
+
+/** Reads any other setting by name, for keys of your own such as SAMPLE_APP_URL. Same order as above. */
+export function setting(key: string, fallback = ''): string {
+  const value = merged[key];
+  return value === undefined || value === '' ? fallback : value;
 }
 
 /** Stops the run early with a clear message when a required setting is missing. */

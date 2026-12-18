@@ -38,14 +38,14 @@ function parseEnvFile(file) {
   return values;
 }
 
+const envName = process.env.ENV || process.env.TEST_ENV || 'qa';
+const merged = {
+  ...parseEnvFile(path.join(process.cwd(), 'environments', `${envName}.env`)),
+  ...parseEnvFile(path.join(process.cwd(), '.env')),
+  ...process.env,
+};
+
 function load() {
-  const root = process.cwd();
-  const envName = process.env.ENV || process.env.TEST_ENV || 'qa';
-  const merged = {
-    ...parseEnvFile(path.join(root, 'environments', `${envName}.env`)),
-    ...parseEnvFile(path.join(root, '.env')),
-    ...process.env,
-  };
   const text = (key, fallback = '') => (merged[key] ?? fallback).toString();
   const num = (key, fallback) => {
     const value = Number(merged[key]);
@@ -83,6 +83,12 @@ function masked() {
   return out;
 }
 
+/** Reads any other setting by name, for keys of your own such as SAMPLE_APP_URL. Same order as above. */
+function setting(key, fallback = '') {
+  const value = merged[key];
+  return value === undefined || value === '' ? fallback : value;
+}
+
 /** Stops the run early with a clear message when a required setting is missing. */
 function requireSetting(key) {
   const value = config[key];
@@ -92,4 +98,4 @@ function requireSetting(key) {
   return String(value);
 }
 
-module.exports = { config, masked, requireSetting };
+module.exports = { config, masked, setting, requireSetting };
