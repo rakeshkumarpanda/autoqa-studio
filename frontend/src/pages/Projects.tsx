@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api, Project, ProjectOverview } from '../api';
 import { Badge, Card, Empty, ErrorText, Field, useData } from '../components';
@@ -62,12 +62,9 @@ function ProjectCard({ p, onDone }: { p: Project; onDone: (how: string) => void 
           {next.text}
         </Link>
         <span className="spacer" />
-        <details className="more-menu">
-          <summary title="More actions">More</summary>
-          <div className="more-menu-body">
-            <DeleteProjectButtons small project={p} onDone={onDone} />
-          </div>
-        </details>
+        <MoreMenu>
+          <DeleteProjectButtons small project={p} onDone={onDone} />
+        </MoreMenu>
       </div>
     </div>
   );
@@ -235,5 +232,31 @@ function NewProject({ onCancel, onCreated }: { onCancel: () => void; onCreated: 
         )}
       </div>
     </Card>
+  );
+}
+
+/** A "More" dropdown that closes on a click outside it or on Escape. */
+function MoreMenu({ children }: { children: React.ReactNode }) {
+  const ref = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    const close = (e: Event) => {
+      const el = ref.current;
+      if (!el || !el.open) return;
+      if (e instanceof KeyboardEvent ? e.key === 'Escape' : !el.contains(e.target as Node)) el.open = false;
+    };
+    document.addEventListener('mousedown', close);
+    document.addEventListener('touchstart', close);
+    document.addEventListener('keydown', close);
+    return () => {
+      document.removeEventListener('mousedown', close);
+      document.removeEventListener('touchstart', close);
+      document.removeEventListener('keydown', close);
+    };
+  }, []);
+  return (
+    <details className="more-menu" ref={ref}>
+      <summary title="More actions">More</summary>
+      <div className="more-menu-body">{children}</div>
+    </details>
   );
 }
