@@ -132,7 +132,8 @@ def _substitute(text: str, o: BuildOptions) -> str:
     return (text.replace("__PROJECT_NAME__", o.project_name)
             .replace("__BASE_URL__", o.base_url)
             .replace("__PKG__", o.java_package)
-            .replace("__BROWSER__", o.browser))
+            .replace("__BROWSER__", o.browser)
+            .replace("__TOOL__", OPTIONS["tools"][o.tool]["label"]))
 
 
 def _layer_files(layer: str, o: BuildOptions) -> dict[str, str]:
@@ -352,6 +353,7 @@ build-backend = "poetry.core.masonry.api"
 
 PYTEST_INI = """[pytest]
 testpaths = tests
+pythonpath = .
 addopts = -ra --strict-markers -p framework.reporting.pytest_plugin
 markers =
     smoke: quick checks of the main paths
