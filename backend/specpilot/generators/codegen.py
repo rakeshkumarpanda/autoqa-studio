@@ -51,7 +51,25 @@ def java_dir(profile: dict, sub: str) -> str:
     return "src/test/java/" + java_pkg(profile).replace(".", "/") + (f"/{sub}" if sub else "")
 
 
+#: Classes the standard framework already defines in its pages folder.
+STANDARD_CLASSES = {"BasePage", "LoginPage", "AppBasePage", "AppAppBasePage"}
+
+
+def standard(profile: dict) -> bool:
+    """True when the project uses the AutoQA Studio standard framework (Framework builder layout)."""
+    return bool(profile.get("standard"))
+
+
+def main_java_dir(profile: dict, sub: str) -> str:
+    return "src/main/java/" + java_pkg(profile).replace(".", "/") + (f"/{sub}" if sub else "")
+
+
 def page_dir(profile: dict) -> str:
+    if standard(profile):
+        lang = profile.get("language")
+        if lang == "java":
+            return main_java_dir(profile, "pages")
+        return "framework/pages" if lang == "python" else "src/pages"
     if profile.get("folders", {}).get("page_objects"):
         return profile["folders"]["page_objects"]
     lang = profile.get("language")
@@ -65,6 +83,10 @@ def page_dir(profile: dict) -> str:
 
 
 def test_dir(profile: dict) -> str:
+    if standard(profile):
+        if profile.get("tool") == "cypress":
+            return "cypress/e2e"
+        return java_dir(profile, "tests") if profile.get("language") == "java" else "tests"
     if profile.get("folders", {}).get("tests"):
         return profile["folders"]["tests"]
     lang = profile.get("language")
@@ -77,10 +99,40 @@ def test_dir(profile: dict) -> str:
     return "tests"
 
 
+def feature_dir(profile: dict, feature: str) -> str:
+    """Standard projects keep each feature's tests in its own folder (tests/<feature>/)."""
+    if not standard(profile):
+        return test_dir(profile)
+    if profile.get("language") == "java":
+        return f"{test_dir(profile)}/{snake(feature, 'feature').replace('_', '')}"
+    if profile.get("language") == "python":
+        return f"{test_dir(profile)}/{snake(feature, 'feature')}"
+    return f"{test_dir(profile)}/{snake(feature, 'feature').replace('_', '-')}"
+
+
+def java_test_pkg(folder: str) -> str:
+    return folder.split("src/test/java/", 1)[1].replace("/", ".")
+
+
+def page_file(cls: str, profile: dict) -> str:
+    """File name (no extension) of a page object. Standard TS and JS projects use kebab case."""
+    if standard(profile) and profile.get("language") in ("typescript", "javascript"):
+        return snake(cls).replace("_", "-")
+    return cls
+
+
+def support_module(profile: dict) -> str:
+    return "framework.support" if standard(profile) else "support"
+
+
 def page_class(name: str, profile: dict) -> str:
     suffix = profile.get("naming", {}).get("page_suffix", "Page")
     base = pascal(name, "Home")
-    return base if base.endswith(suffix) else base + suffix
+    cls = base if base.endswith(suffix) else base + suffix
+    if standard(profile) and cls in STANDARD_CLASSES:
+        # The standard framework already has a class with this name. Keep both: the generated one gets an App prefix.
+        cls = "App" + cls
+    return cls
 
 
 def base_page(profile: dict) -> tuple[str, str]:
@@ -254,7 +306,7 @@ ${actions}
 """, types="Locator, " if ts else "", imp=imp, url=comment_safe(url), cls=cls, base=base_name, path=js_str(path_url), setup_decl=(f"  /** {setup_note} */\n  static readonly setup{': [string, string][]' if ts else ''} = [{', '.join('[' + js_str(a) + ', ' + js_str(b) + ']' for a, b in steps)}];" if steps else ""), open_call=(f"await this.goto({cls}.path{', ' + cls + '.setup' if steps else ''});" if profile.get("scaffold") else f"await this.page.goto({cls}.path);"), decls=decls if ts else "", pt=": Page" if ts else "", inits=inits, actions="\n\n".join(actions))
         if not ts:
             code = code.replace("import { Page } from '@playwright/test';\n", "")
-        return GenFile(f"{page_dir(profile)}/{cls}.{ext(profile)}", code, "page")
+        return GenFile(f"{page_dir(profile)}/{page_file(cls, profile)}.{ext(profile)}", code, "page")
     if tool == "playwright" and lang == "python":
         inits = "\n".join(f"        self.{f['snake']} = {locator_expr(f, profile)}" for f in fields)
         actions = []
@@ -352,7 +404,7 @@ ${actions}
 """, url=comment_safe(url), cls=cls, path=js_str(path_url), open_call=f"cy.visit({cls}.path);\n    cy.loginIfNeeded();\n    cy.visit({cls}.path);" + _cy_setup(cls, steps) if profile.get("scaffold") else f"cy.visit({cls}.path);", getters=getters, actions="\n\n".join(actions))
         if not ts:
             code = code.replace("static readonly path", "static path")
-        return GenFile(f"{page_dir(profile)}/{cls}.{ext(profile)}", code, "page")
+        return GenFile(f"{page_dir(profile)}/{page_file(cls, profile)}.{ext(profile)}", code, "page")
     # selenium
     if lang == "java":
         pkg = java_pkg(profile)
@@ -365,12 +417,14 @@ ${actions}
             decls = "\n".join(f"    public static final By {f['ident'].upper() if False else f['ident']} = {locator_expr(f, profile)};" for f in fields)
             inits = ""
             imports = "import org.openqa.selenium.By;"
-            acc = lambda f: f"find({f['ident']})"  # noqa: E731
+            # Standard projects pass the locator, so ElementActions waits, scrolls and retries the click.
+            acc = (lambda f: f["ident"]) if standard(profile) else (lambda f: f"find({f['ident']})")  # noqa: E731
         actions = []
         for f in fields:
             if _fillable(f):
                 if f.get("kind") == "select":
-                    actions.append(f"    public void select{pascal(f['ident'])}(String value) {{\n        new org.openqa.selenium.support.ui.Select({acc(f)}).selectByVisibleText(value);\n    }}")
+                    elem = f"find({f['ident']})" if standard(profile) and not profile.get("page_factory") else acc(f)
+                    actions.append(f"    public void select{pascal(f['ident'])}(String value) {{\n        new org.openqa.selenium.support.ui.Select({elem}).selectByVisibleText(value);\n    }}")
                 else:
                     actions.append(f"    public void fill{pascal(f['ident'])}(String value) {{\n        type({acc(f)}, value);\n    }}")
             elif f.get("kind") in ("button", "link") or f.get("data_type") in ("checkbox", "radio"):
@@ -415,7 +469,7 @@ ${actions}
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import Select
 
-from pages.base_page import ${base}
+from ${base_mod} import ${base}
 
 
 class ${cls}(${base}):
@@ -428,17 +482,20 @@ ${setup_decl}${decls}
         ${open_call}
 
 ${actions}
-''', base=base_name, cls=cls, url=comment_safe(url), path=py_str(path_url), setup_decl=(f"    # {setup_note}\n    SETUP = [{', '.join('(' + py_str(a) + ', ' + py_str(b) + ')' for a, b in steps)}]\n" if steps else ""), open_call=("self.goto(self.PATH, self.SETUP)" if steps else "self.goto(self.PATH)") if profile.get("scaffold") else "self.driver.get(self.base_url + self.PATH)", decls=decls, actions="\n\n".join(actions))
+''', base_mod=("pages.base_page" if not base_path else base_path.replace("/", ".").removesuffix(".py")), base=base_name, cls=cls, url=comment_safe(url), path=py_str(path_url), setup_decl=(f"    # {setup_note}\n    SETUP = [{', '.join('(' + py_str(a) + ', ' + py_str(b) + ')' for a, b in steps)}]\n" if steps else ""), open_call=("self.goto(self.PATH, self.SETUP)" if steps else "self.goto(self.PATH)") if profile.get("scaffold") else "self.driver.get(self.base_url + self.PATH)", decls=decls, actions="\n\n".join(actions))
         return GenFile(f"{page_dir(profile)}/{snake(cls)}.py", code, "page")
     ts = lang == "typescript"
     decls = "\n".join(f"  static readonly {f['ident']} = {locator_expr(f, profile)};" if ts else f"  static {f['ident']} = {locator_expr(f, profile)};" for f in fields)
     actions = []
     for f in fields:
-        if _fillable(f):
+        if _fillable(f) and f.get("kind") == "select" and standard(profile):
+            actions.append(f"  async fill{pascal(f['ident'])}(value{': string' if ts else ''}) {{\n    await this.ui.selectByText({cls}.{f['ident']}, value);\n  }}")
+        elif _fillable(f):
             actions.append(f"  async fill{pascal(f['ident'])}(value{': string' if ts else ''}) {{\n    await this.type({cls}.{f['ident']}, value);\n  }}")
         elif f.get("kind") in ("button", "link") or f.get("data_type") in ("checkbox", "radio"):
             actions.append(f"  async click{pascal(f['ident'])}() {{\n    await this.click({cls}.{f['ident']});\n  }}")
-    imp = "import { By, WebDriver } from 'selenium-webdriver';\nimport { BasePage } from './BasePage';" if ts else "const { By } = require('selenium-webdriver');\nconst { BasePage } = require('./BasePage');"
+    base_imp = _rel_import(page_dir(profile), base_path) if base_path else "./BasePage"
+    imp = f"import {{ By, WebDriver }} from 'selenium-webdriver';\nimport {{ {base_name} }} from '{base_imp}';" if ts else f"const {{ By }} = require('selenium-webdriver');\nconst {{ {base_name} }} = require('{base_imp}');"
     exp = "export class" if ts else "class"
     tail = "" if ts else f"\n\nmodule.exports = {{ {cls} }};\n"
     code = T("""
@@ -457,7 +514,7 @@ ${decls}
 ${actions}
 }
 """, imp=imp, url=comment_safe(url), exp=exp, cls=cls, base=base_name, ro="readonly " if ts else "", path=js_str(path_url), setup_decl=(f"  /** {setup_note} */\n  static {'readonly ' if ts else ''}setup{': [string, string][]' if ts else ''} = [{', '.join('[' + js_str(a) + ', ' + js_str(b) + ']' for a, b in steps)}];" if steps else ""), open_call=(f"await this.goto({cls}.path{', ' + cls + '.setup' if steps else ''});") if profile.get("scaffold") else f"await this.driver.get(this.baseUrl + {cls}.path);", decls=decls, actions="\n\n".join(actions)) + tail
-    return GenFile(f"{page_dir(profile)}/{cls}.{ext(profile)}", code, "page")
+    return GenFile(f"{page_dir(profile)}/{page_file(cls, profile)}.{ext(profile)}", code, "page")
 
 
 def _findby(f: dict) -> str:
@@ -697,6 +754,7 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
     """One test file per feature. ``page`` is {name, url, elements}."""
     fields = _fields(page.get("elements", []))
     cls = page_class(page["name"], profile)
+    tdir = feature_dir(profile, feature)
     tool, lang = profile.get("tool"), profile.get("language")
     auto = [c for c in cases if c.get("automation_candidate", True) and c.get("test_type") in AUTOMATABLE]
     manual = [c for c in cases if c not in auto]
@@ -748,10 +806,10 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
             blocks.append(f"  test({js_str(c['key'] + ' ' + c['title'])}, async ({{ page }}) => {{\n{steps_comment(c, '    // ')}\n" + "\n".join(body) + "\n  });")
         for c in manual:
             blocks.append(f"  test.fixme({js_str(c['key'] + ' ' + c['title'])}, async () => {{\n{steps_comment(c, '    // ')}\n    // {comment_safe(why(c, 'Needs human review: not an automation candidate.'))}\n  }});")
-        imp_page = _rel_import(test_dir(profile), f"{page_dir(profile)}/{cls}")
+        imp_page = _rel_import(tdir, f"{page_dir(profile)}/{page_file(cls, profile)}")
         head = f"import {{ test, expect }} from '@playwright/test';\nimport {{ {cls} }} from '{imp_page}';" if ts else f"const {{ test, expect }} = require('@playwright/test');\nconst {{ {cls} }} = require('{imp_page}');"
         code = f"{head}\n\ntest.describe({js_str(feature)}, () => {{\n" + "\n\n".join(blocks) + "\n});\n"
-        return GenFile(f"{test_dir(profile)}/{snake(feature).replace('_', '-')}.spec.{ext(profile)}", code, "web")
+        return GenFile(f"{tdir}/{snake(feature).replace('_', '-')}.spec.{ext(profile)}", code, "web")
     if tool == "playwright" and lang == "python":
         blocks = []
         mod = page_dir(profile).replace("/", ".")
@@ -778,7 +836,7 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
         for c in manual:
             blocks.append(f"@pytest.mark.skip(reason={py_str(why(c, 'Needs human review: not an automation candidate'))})\ndef test_{snake(c['key'])}_{snake(c['title'])[:60]}() -> None:\n{steps_comment(c, '    # ')}\n    pass")
         code = f"import os\nimport re\n\nimport pytest\nfrom playwright.sync_api import Page, expect\n\nfrom {mod}.{snake(cls)} import {cls}\n\n\n" + "\n\n\n".join(blocks) + "\n"
-        return GenFile(f"{test_dir(profile)}/test_{snake(feature)}.py", code, "web")
+        return GenFile(f"{tdir}/test_{snake(feature)}.py", code, "web")
     if lang == "java":
         pkg = java_pkg(profile)
         junit = profile.get("runner") == "junit5"
@@ -815,6 +873,9 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
                 else:
                     body.append(f"        new org.openqa.selenium.support.ui.WebDriverWait(driver, java.time.Duration.ofSeconds(10)).until(d -> d.findElement(By.tagName(\"body\")).getText().contains({java_str(exp_text)}));")
             ann = f"    @Test\n    @DisplayName({java_str(c['key'] + ' ' + c['title'])})" if junit else f"    @Test(description = {java_str(c['key'] + ' ' + c['title'])})"
+            if standard(profile):
+                # The standard BaseTest opens a fresh browser for every test method. Take it as a local variable.
+                body.insert(0, "        Page page = page();" if tool == "playwright" else "        WebDriver driver = driver();")
             blocks.append(f"{ann}\n    public void {camel(c['key'] + ' ' + c['title'])[:80]}() {{\n{steps_comment(c, '        // ')}\n" + "\n".join(body) + "\n    }")
         for c in manual:
             ann = f"    @Test\n    @Disabled({java_str(why(c, 'Needs human review'))})" if junit else f"    @Test(enabled = false, description = {java_str(why(c, 'Needs human review'))})"
@@ -824,8 +885,10 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
         else:
             imports = "import org.openqa.selenium.By;\n" + ("import static org.junit.jupiter.api.Assertions.assertTrue;\n" if junit else "import static org.testng.Assert.assertTrue;\n")
         imports += "import org.junit.jupiter.api.*;\n" if junit else "import org.testng.annotations.Test;\n"
-        code = f"package {pkg}.tests;\n\n{imports}import {pkg}.base.BaseTest;\nimport {pkg}.pages.{cls};\nimport {pkg}.support.Credentials;\n\npublic class {feat}Test extends BaseTest {{\n\n" + "\n\n".join(blocks) + "\n}\n"
-        return GenFile(f"{test_dir(profile)}/{feat}Test.java", code, "web")
+        if standard(profile):
+            imports += "import com.microsoft.playwright.Page;\n" if tool == "playwright" else "import org.openqa.selenium.WebDriver;\n"
+        code = f"package {java_test_pkg(tdir) if standard(profile) else pkg + '.tests'};\n\n{imports}import {pkg}.base.BaseTest;\nimport {pkg}.pages.{cls};\nimport {pkg}.support.Credentials;\n\npublic class {feat}Test extends BaseTest {{\n\n" + "\n\n".join(blocks) + "\n}\n"
+        return GenFile(f"{tdir}/{feat}Test.java", code, "web")
     if tool == "cypress":
         blocks = []
         for c in auto:
@@ -853,10 +916,10 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
             blocks.append(f"  it({js_str(c['key'] + ' ' + c['title'])}, () => {{\n{steps_comment(c, '    // ')}\n" + "\n".join(body) + "\n  });")
         for c in manual:
             blocks.append(f"  it.skip({js_str(c['key'] + ' ' + c['title'])}, () => {{\n{steps_comment(c, '    // ')}\n    // {comment_safe(why(c, 'Needs human review.'))}\n  }});")
-        imp_page = _rel_import(test_dir(profile), f"{page_dir(profile)}/{cls}")
+        imp_page = _rel_import(tdir, f"{page_dir(profile)}/{page_file(cls, profile)}")
         head = f"import {{ {cls} }} from '{imp_page}';"
         code = f"{head}\n\ndescribe({js_str(feature)}, () => {{\n" + "\n\n".join(blocks) + "\n});\n"
-        return GenFile(f"{test_dir(profile)}/{snake(feature).replace('_', '-')}.cy.{ext(profile)}", code, "web")
+        return GenFile(f"{tdir}/{snake(feature).replace('_', '-')}.cy.{ext(profile)}", code, "web")
     if lang == "python":  # selenium python
         blocks = []
         mod = page_dir(profile).replace("/", ".")
@@ -881,7 +944,7 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
         for c in manual:
             blocks.append(f"@pytest.mark.skip(reason={py_str(why(c, 'Needs human review'))})\ndef test_{snake(c['key'])}_{snake(c['title'])[:60]}() -> None:\n{steps_comment(c, '    # ')}\n    pass")
         code = f"import os\n\nimport pytest\nfrom selenium.webdriver.common.by import By\nfrom selenium.webdriver.support.ui import WebDriverWait\n\nfrom {mod}.{snake(cls)} import {cls}\n\n\n" + "\n\n\n".join(blocks) + "\n"
-        return GenFile(f"{test_dir(profile)}/test_{snake(feature)}.py", code, "web")
+        return GenFile(f"{tdir}/test_{snake(feature)}.py", code, "web")
     # selenium js/ts with mocha or jest
     ts = lang == "typescript"
     jest = profile.get("runner") == "jest"
@@ -889,6 +952,8 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
     for c in auto:
         plan = plans[id(c)]
         body = [f"    const p = new {cls}(driver);", "    await p.open();"]
+        if standard(profile):
+            body.insert(0, "    const driver = browser.driver;")
         for f, v, env in plan["fills"]:
             arg = f"process.env.{v} ?? ''" if env else js_str(v)
             body.append(f"    await p.fill{pascal(f['ident'])}({arg});")
@@ -906,18 +971,25 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
         blocks.append(f"  it({js_str(c['key'] + ' ' + c['title'])}, async () => {{\n{steps_comment(c, '    // ')}\n" + "\n".join(body) + "\n  });")
     for c in manual:
         blocks.append(f"  it.skip({js_str(c['key'] + ' ' + c['title'])}, async () => {{\n{steps_comment(c, '    // ')}\n    // {comment_safe(why(c, 'Needs human review.'))}\n  }});")
-    imp_page = _rel_import(test_dir(profile), f"{page_dir(profile)}/{cls}")
+    imp_page = _rel_import(tdir, f"{page_dir(profile)}/{page_file(cls, profile)}")
     hooks = ("  let driver" + (": WebDriver" if ts else "") + ";\n  beforeAll(async () => { driver = await createDriver(); });\n  afterAll(async () => { await driver.quit(); });\n") if jest else ("  let driver" + (": WebDriver" if ts else "") + ";\n  before(async () => { driver = await createDriver(); });\n  after(async () => { await driver.quit(); });\n")
     if ts:
-        head = f"import assert from 'node:assert';\nimport {{ By, WebDriver }} from 'selenium-webdriver';\nimport {{ createDriver }} from '../src/support/driver';\nimport {{ {cls} }} from '{imp_page}';"
+        head = f"import assert from 'node:assert';\nimport {{ By, WebDriver }} from 'selenium-webdriver';\nimport {{ createDriver }} from '{_rel_import(tdir, "src/support/driver")}';\nimport {{ {cls} }} from '{imp_page}';"
     else:
-        head = f"const assert = require('node:assert');\nconst {{ By }} = require('selenium-webdriver');\nconst {{ createDriver }} = require('../src/support/driver');\nconst {{ {cls} }} = require('{imp_page}');"
+        head = f"const assert = require('node:assert');\nconst {{ By }} = require('selenium-webdriver');\nconst {{ createDriver }} = require('{_rel_import(tdir, "src/support/driver")}');\nconst {{ {cls} }} = require('{imp_page}');"
     if jest:
         hooks = hooks.replace("beforeAll(async", "beforeAll(async").replace("});\n  afterAll", "}, 60000);\n  afterAll")
+    if standard(profile):
+        # The standard hooks give every test a fresh browser and save a screenshot when it fails.
+        hooks = "  const browser = useBrowser();\n"
+        hooks_imp = _rel_import(tdir, "src/fixtures/test-hooks")
+        head = head.replace("import { By, WebDriver } from", "import { By } from").replace(
+            f"import {{ createDriver }} from '{_rel_import(tdir, 'src/support/driver')}';", f"import {{ useBrowser }} from '{hooks_imp}';").replace(
+            f"const {{ createDriver }} = require('{_rel_import(tdir, 'src/support/driver')}');", f"const {{ useBrowser }} = require('{hooks_imp}');")
     code = f"{head}\n\ndescribe({js_str(feature)}, function () {{\n" + ("  this.timeout(120000);\n" if not jest else "") + hooks + "\n" + "\n\n".join(blocks) + "\n});\n"
     if jest:
         code = code.replace("describe(" + js_str(feature) + ", function () {", "describe(" + js_str(feature) + ", () => {")
-    return GenFile(f"{test_dir(profile)}/{snake(feature).replace('_', '-')}.{'test' if jest else 'spec'}.{ext(profile)}", code, "web")
+    return GenFile(f"{tdir}/{snake(feature).replace('_', '-')}.{'test' if jest else 'spec'}.{ext(profile)}", code, "web")
 
 
 # --------------------------------------------------------------------------- full journey
@@ -931,6 +1003,7 @@ def journey_test_file(feature: str, cases: list[dict], journey: dict, profile: d
     variables (SP_CARD_*), never from code.
     """
     tool, lang = profile.get("tool"), profile.get("language")
+    tdir = feature_dir(profile, feature)
     steps = journey.get("steps") or []
     first = next((s["path"] for s in steps if s.get("action") == "goto"), "/")
     final_path = re.sub(r"\?.*$", "", journey.get("final_path") or "")
@@ -973,9 +1046,9 @@ def journey_test_file(feature: str, cases: list[dict], journey: dict, profile: d
             body.append(f"    expect(page).to_have_url(re.compile(re.escape({py_str(final_path)})), timeout=20000)")
         if heading:
             body.append(f"    expect(page.locator('body')).to_contain_text({py_str(heading)})")
-        code = ("import os\nimport re\n\nfrom playwright.sync_api import Page, expect\n\nfrom support.auth import login_if_needed\n\n\n"
+        code = ("import os\nimport re\n\nfrom playwright.sync_api import Page, expect\n\nfrom " + support_module(profile) + ".auth import login_if_needed\n\n\n"
                 f"def {name_py}(page: Page) -> None:\n{comment('    # ')}\n" + "\n".join(body) + "\n")
-        return GenFile(f"{test_dir(profile)}/test_{snake(feature)}.py", code, "web", cases)
+        return GenFile(f"{tdir}/test_{snake(feature)}.py", code, "web", cases)
     if tool == "playwright" and lang in ("typescript", "javascript"):
         ts = lang == "typescript"
         body = []
@@ -1000,11 +1073,11 @@ def journey_test_file(feature: str, cases: list[dict], journey: dict, profile: d
             body.append(f"    await expect(page).toHaveURL(new RegExp({js_str(re.escape(final_path))}), {{ timeout: 20000 }});")
         if heading:
             body.append(f"    await expect(page.locator('body')).toContainText({js_str(heading)});")
-        auth = _rel_import(test_dir(profile), "src/support/auth")
+        auth = _rel_import(tdir, "src/support/auth")
         head = (f"import {{ test, expect }} from '@playwright/test';\nimport {{ loginIfNeeded }} from '{auth}';" if ts
                 else f"const {{ test, expect }} = require('@playwright/test');\nconst {{ loginIfNeeded }} = require('{auth}');")
         code = f"{head}\n\ntest.describe({js_str(feature)}, () => {{\n  test({js_str(case['key'] + ' ' + case['title'])}, async ({{ page }}) => {{\n{comment('    // ')}\n" + "\n".join(body) + "\n  });\n});\n"
-        return GenFile(f"{test_dir(profile)}/{snake(feature).replace('_', '-')}.spec.{ext(profile)}", code, "web", cases)
+        return GenFile(f"{tdir}/{snake(feature).replace('_', '-')}.spec.{ext(profile)}", code, "web", cases)
     if tool == "cypress":
         body = []
         for s in steps:
@@ -1027,12 +1100,16 @@ def journey_test_file(feature: str, cases: list[dict], journey: dict, profile: d
         if heading:
             body.append(f"    cy.contains({js_str(heading)}).should('be.visible');")
         code = f"describe({js_str(feature)}, () => {{\n  it({js_str(case['key'] + ' ' + case['title'])}, () => {{\n{comment('    // ')}\n" + "\n".join(body) + "\n  });\n});\n"
-        return GenFile(f"{test_dir(profile)}/{snake(feature).replace('_', '-')}.cy.{ext(profile)}", code, "web", cases)
+        return GenFile(f"{tdir}/{snake(feature).replace('_', '-')}.cy.{ext(profile)}", code, "web", cases)
+    if tool == "selenium" and standard(profile):
+        return _selenium_standard_journey(feature, case, steps, first, final_path, heading, comment, profile, tdir, cases)
     if lang == "java":
         pkg = java_pkg(profile)
         junit = profile.get("runner") == "junit5"
         pw = tool == "playwright"
         body = ["        String base = System.getenv().getOrDefault(\"BASE_URL\", \"\");"]
+        if standard(profile):
+            body.insert(0, "        Page page = page();" if pw else "        WebDriver driver = driver();")
         if not pw:
             body.append("        WebDriverWait wait = new WebDriverWait(driver, Duration.ofSeconds(20));")
         for s in steps:
@@ -1067,9 +1144,11 @@ def journey_test_file(feature: str, cases: list[dict], journey: dict, profile: d
         else:
             imports = "import java.time.Duration;\nimport org.openqa.selenium.By;\nimport org.openqa.selenium.WebElement;\nimport org.openqa.selenium.support.ui.ExpectedConditions;\nimport org.openqa.selenium.support.ui.Select;\nimport org.openqa.selenium.support.ui.WebDriverWait;\n"
         imports += "import org.junit.jupiter.api.*;\n" if junit else "import org.testng.annotations.Test;\n"
-        code = (f"package {pkg}.tests;\n\n{imports}import {pkg}.base.BaseTest;\nimport {pkg}.support.Credentials;\nimport {pkg}.support.Login;\n\n"
+        if standard(profile):
+            imports += "import com.microsoft.playwright.Page;\n" if pw else "import org.openqa.selenium.WebDriver;\n"
+        code = (f"package {java_test_pkg(tdir) if standard(profile) else pkg + '.tests'};\n\n{imports}import {pkg}.base.BaseTest;\nimport {pkg}.support.Credentials;\nimport {pkg}.support.Login;\n\n"
                 f"public class {feat}Test extends BaseTest {{\n\n{ann}\n    public void {camel(case['key'] + ' ' + case['title'])[:80]}() {{\n{comment('        // ')}\n" + "\n".join(body) + "\n    }\n}\n")
-        return GenFile(f"{test_dir(profile)}/{feat}Test.java", code, "web", cases)
+        return GenFile(f"{tdir}/{feat}Test.java", code, "web", cases)
     if lang == "python":  # selenium python
         body = ["    wait = WebDriverWait(driver, 20)"]
         for s in steps:
@@ -1092,13 +1171,13 @@ def journey_test_file(feature: str, cases: list[dict], journey: dict, profile: d
             body.append(f"    wait.until(EC.url_contains({py_str(final_path)}))")
         if heading:
             body.append(f"    wait.until(lambda d: {py_str(heading)} in d.find_element(By.TAG_NAME, 'body').text)")
-        code = ("import os\n\nfrom selenium.webdriver.common.by import By\nfrom selenium.webdriver.support import expected_conditions as EC\nfrom selenium.webdriver.support.ui import Select, WebDriverWait\n\nfrom support.auth import login_if_needed\n\n\n"
+        code = ("import os\n\nfrom selenium.webdriver.common.by import By\nfrom selenium.webdriver.support import expected_conditions as EC\nfrom selenium.webdriver.support.ui import Select, WebDriverWait\n\nfrom " + support_module(profile) + ".auth import login_if_needed\n\n\n"
                 f"def {name_py}(driver, base_url) -> None:\n{comment('    # ')}\n" + "\n".join(body) + "\n")
-        return GenFile(f"{test_dir(profile)}/test_{snake(feature)}.py", code, "web", cases)
+        return GenFile(f"{tdir}/test_{snake(feature)}.py", code, "web", cases)
     # selenium js/ts
     ts = lang == "typescript"
     jest = profile.get("runner") == "jest"
-    body = ["    const base = process.env.BASE_URL" + (" ?? ''" if ts else " || ''") + ";",
+    body = (["    const driver = browser.driver;"] if standard(profile) else []) + ["    const base = process.env.BASE_URL" + (" ?? ''" if ts else " || ''") + ";",
             "    const el = async (css" + (": string" if ts else "") + ") => driver.wait(until.elementLocated(By.css(css)), 20000);"]
     for s in steps:
         a = s["action"]
@@ -1120,9 +1199,110 @@ def journey_test_file(feature: str, cases: list[dict], journey: dict, profile: d
         body.append(f"    await driver.wait(async () => (await driver.findElement(By.css('body')).getText()).includes({js_str(heading)}), 20000);")
     hooks = ("  let driver" + (": WebDriver" if ts else "") + ";\n  " + ("beforeAll" if jest else "before") + "(async () => { driver = await createDriver(); }" + (", 60000" if jest else "") + ");\n  " + ("afterAll" if jest else "after") + "(async () => { await driver.quit(); });\n")
     if ts:
-        head = "import { By, until, WebDriver } from 'selenium-webdriver';\nimport { createDriver } from '../src/support/driver';\nimport { loginIfNeeded } from '../src/support/auth';"
+        head = f"import {{ By, until, WebDriver }} from 'selenium-webdriver';\nimport {{ createDriver }} from '{_rel_import(tdir, 'src/support/driver')}';\nimport {{ loginIfNeeded }} from '{_rel_import(tdir, 'src/support/auth')}';"
     else:
-        head = "const { By, until } = require('selenium-webdriver');\nconst { createDriver } = require('../src/support/driver');\nconst { loginIfNeeded } = require('../src/support/auth');"
+        head = f"const {{ By, until }} = require('selenium-webdriver');\nconst {{ createDriver }} = require('{_rel_import(tdir, 'src/support/driver')}');\nconst {{ loginIfNeeded }} = require('{_rel_import(tdir, 'src/support/auth')}');"
+    if standard(profile):
+        hooks = "  const browser = useBrowser();\n"
+        hooks_imp = _rel_import(tdir, "src/fixtures/test-hooks")
+        head = head.replace("import { By, until, WebDriver } from", "import { By, until } from").replace(
+            f"import {{ createDriver }} from '{_rel_import(tdir, 'src/support/driver')}';", f"import {{ useBrowser }} from '{hooks_imp}';").replace(
+            f"const {{ createDriver }} = require('{_rel_import(tdir, 'src/support/driver')}');", f"const {{ useBrowser }} = require('{hooks_imp}');")
     code = (f"{head}\n\ndescribe({js_str(feature)}, " + ("() => {\n" if jest else "function () {\n  this.timeout(180000);\n") + hooks +
             f"\n  it({js_str(case['key'] + ' ' + case['title'])}, async () => {{\n{comment('    // ')}\n" + "\n".join(body) + "\n  });\n});\n")
-    return GenFile(f"{test_dir(profile)}/{snake(feature).replace('_', '-')}.{'test' if jest else 'spec'}.{ext(profile)}", code, "web", cases)
+    return GenFile(f"{tdir}/{snake(feature).replace('_', '-')}.{'test' if jest else 'spec'}.{ext(profile)}", code, "web", cases)
+
+
+def _selenium_standard_journey(feature: str, case: dict, steps: list[dict], first: str, final_path: str, heading: str,
+                               comment, profile: dict, tdir: str, cases: list[dict]) -> GenFile:
+    """Full journey for Selenium in the standard framework.
+
+    Navigation goes through the framework's open() (so BASE_URL may hold a path), clicks go through
+    the action layer (wait, scroll into view, retry), and each click waits for background requests.
+    """
+    lang = profile.get("language")
+    title = case["key"] + " " + case["title"]
+    if lang == "java":
+        pkg = java_pkg(profile)
+        body = ["        WebDriver driver = driver();", "        ElementActions ui = new ElementActions(driver);", "        BrowserActions browser = new BrowserActions(driver);"]
+        for s in steps:
+            a, css = s["action"], java_str(s.get("css", ""))
+            if a == "goto":
+                body.append(f"        browser.open({java_str(s['path'])});")
+                if s["path"] == first and not any("Login.ifNeeded" in b for b in body):
+                    body.append(f"        if (Login.ifNeeded(driver)) browser.open({java_str(s['path'])});")
+                body.append("        Network.waitForRequests(driver);")
+            elif a in ("click", "check"):
+                body += ["        Network.trackRequests(driver);", f"        ui.{'setChecked' if a == 'check' else 'click'}(By.cssSelector({css}){', true' if a == 'check' else ''});", "        Network.waitForRequests(driver);"]
+            elif a == "select":
+                body.append(f"        ui.selectByText(By.cssSelector({css}), {java_str(s['value'])});")
+            elif a == "fill":
+                v = f"Credentials.env({java_str(s['env'])})" if s.get("env") else java_str(s.get("value", ""))
+                body.append(f"        ui.type(By.cssSelector({css}), {v});")
+        if final_path:
+            body.append(f"        browser.waitForUrlContains({java_str(final_path)});")
+        if heading:
+            body.append(f"        ui.waitForText(By.tagName(\"body\"), {java_str(heading)});")
+        imports = ("import org.openqa.selenium.By;\nimport org.openqa.selenium.WebDriver;\nimport org.testng.annotations.Test;\n"
+                   f"import {pkg}.actions.BrowserActions;\nimport {pkg}.actions.ElementActions;\nimport {pkg}.base.BaseTest;\n"
+                   f"import {pkg}.support.Credentials;\nimport {pkg}.support.Login;\nimport {pkg}.support.Network;\n")
+        feat = pascal(feature, "Journey")
+        code = (f"package {java_test_pkg(tdir)};\n\n{imports}\npublic class {feat}Test extends BaseTest {{\n\n"
+                f"    @Test(description = {java_str(title)})\n    public void {camel(title)[:80]}() {{\n{comment('        // ')}\n" + "\n".join(body) + "\n    }\n}\n")
+        return GenFile(f"{tdir}/{feat}Test.java", code, "web", cases)
+    if lang == "python":
+        body = []
+        for s in steps:
+            a, css = s["action"], py_str(s.get("css", ""))
+            if a == "goto":
+                body.append(f"    ui.open({py_str(s['path'])})")
+                if s["path"] == first and not any("login_if_needed" in b for b in body):
+                    body += ["    if login_if_needed(driver):", f"        ui.open({py_str(s['path'])})"]
+                body.append("    wait_for_requests(driver)")
+            elif a in ("click", "check"):
+                body += ["    track_requests(driver)", f"    ui.{'set_checked' if a == 'check' else 'click'}((By.CSS_SELECTOR, {css}){', True' if a == 'check' else ''})", "    wait_for_requests(driver)"]
+            elif a == "select":
+                body.append(f"    ui.select_by_text((By.CSS_SELECTOR, {css}), {py_str(s['value'])})")
+            elif a == "fill":
+                v = f"setting({py_str(s['env'])})" if s.get("env") else py_str(s.get("value", ""))
+                body.append(f"    ui.type((By.CSS_SELECTOR, {css}), {v})")
+        if final_path:
+            body.append(f"    ui.wait_for_url({py_str(final_path)})")
+        if heading:
+            body.append(f"    ui.wait_for_text_containing((By.TAG_NAME, 'body'), {py_str(heading)})")
+        code = ("from selenium.webdriver.common.by import By\n\nfrom framework.config import setting\n"
+                "from framework.support.auth import login_if_needed\nfrom framework.support.network import track_requests, wait_for_requests\n\n\n"
+                f"def test_{snake(case['key'])}_{snake(case['title'])[:60]}(driver, ui) -> None:\n{comment('    # ')}\n" + "\n".join(body) + "\n")
+        return GenFile(f"{tdir}/test_{snake(feature)}.py", code, "web", cases)
+    ts = lang == "typescript"
+    body = ["    const driver = browser.driver;", "    const ui = browser.ui;"]
+    for s in steps:
+        a, css = s["action"], js_str(s.get("css", ""))
+        if a == "goto":
+            body.append(f"    await ui.open({js_str(s['path'])});")
+            if s["path"] == first and not any("loginIfNeeded" in b for b in body):
+                body.append(f"    if (await loginIfNeeded(driver)) await ui.open({js_str(s['path'])});")
+            body.append("    await waitForRequests(driver);")
+        elif a in ("click", "check"):
+            body += ["    await trackRequests(driver);", f"    await ui.{'setChecked' if a == 'check' else 'click'}(By.css({css}){', true' if a == 'check' else ''});", "    await waitForRequests(driver);"]
+        elif a == "select":
+            body.append(f"    await ui.selectByText(By.css({css}), {js_str(s['value'])});")
+        elif a == "fill":
+            v = f"setting({js_str(s['env'])})" if s.get("env") else js_str(s.get("value", ""))
+            body.append(f"    await ui.type(By.css({css}), {v});")
+    if final_path:
+        body.append(f"    await ui.waitForUrl({js_str(final_path)});")
+    if heading:
+        body.append(f"    await ui.waitForText(By.css('body'), new RegExp({js_str(re.escape(heading))}));")
+    rel = lambda target: _rel_import(tdir, target)  # noqa: E731
+    if ts:
+        head = (f"import {{ By }} from 'selenium-webdriver';\nimport {{ useBrowser }} from '{rel('src/fixtures/test-hooks')}';\n"
+                f"import {{ setting }} from '{rel('src/config/config')}';\nimport {{ loginIfNeeded }} from '{rel('src/support/auth')}';\n"
+                f"import {{ trackRequests, waitForRequests }} from '{rel('src/support/network')}';")
+    else:
+        head = (f"const {{ By }} = require('selenium-webdriver');\nconst {{ useBrowser }} = require('{rel('src/fixtures/test-hooks')}');\n"
+                f"const {{ setting }} = require('{rel('src/config/config')}');\nconst {{ loginIfNeeded }} = require('{rel('src/support/auth')}');\n"
+                f"const {{ trackRequests, waitForRequests }} = require('{rel('src/support/network')}');")
+    code = (f"{head}\n\ndescribe({js_str(feature)}, function () {{\n  this.timeout(180000);\n  const browser = useBrowser();\n"
+            f"\n  it({js_str(title)}, async () => {{\n{comment('    // ')}\n" + "\n".join(body) + "\n  });\n});\n")
+    return GenFile(f"{tdir}/{snake(feature).replace('_', '-')}.spec.{ext(profile)}", code, "web", cases)

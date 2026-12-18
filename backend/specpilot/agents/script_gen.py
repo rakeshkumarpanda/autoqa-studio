@@ -25,6 +25,7 @@ from ..config import settings
 from ..generators.api import api_tests
 from ..generators.codegen import journey_test_file, GenFile, page_object, test_file
 from ..generators.scaffold import scaffold
+from ..framework_builder.project import adapt, prepare_profile, project_framework, python_packages, standard_supported
 from ..ingestion.code_index import tokens
 from ..ingestion.postman import load_collection, load_environment
 from ..models import Environment, Document, FrameworkProfile, PageObject, Project, Repository, Script, TestCase
@@ -96,6 +97,23 @@ def ensure_exploration(db: Session, project: Project, ai: AILayer, profile: dict
     return pages, f"Explored the app once and saved {len(pages)} page(s). Later script runs reuse them."
 
 
+def _reset_workspace_for_standard(root: Path) -> None:
+    """A workspace made with the older layout is cleared once, so old and standard files do not mix.
+
+    Installed packages (node_modules, .venv) are kept. A marker file records the layout.
+    """
+    marker = root / ".autoqa-layout"
+    if marker.exists() and marker.read_text().strip() == "standard":
+        return
+    keep = {"node_modules", ".venv", ".specpilot-base", "target", "build"}
+    if not (root / ".specpilot-base").exists():
+        for child in root.iterdir():
+            if child.name in keep:
+                continue
+            shutil.rmtree(child, ignore_errors=True) if child.is_dir() else child.unlink(missing_ok=True)
+    marker.write_text("standard\n")
+
+
 def syntax_check(path: Path, profile: dict) -> dict:
     """Quick quality gate per file. Returns {ok, tool, message}."""
     lang = profile.get("language")
@@ -160,7 +178,15 @@ def generate(db: Session, project: Project, ai: AILayer, progress=lambda p, m=""
     root = workspace(project)
     qa_repo = db.scalar(select(Repository).where(Repository.project_id == project.id, Repository.role == "qa", Repository.status == "indexed"))
     files: list[GenFile] = []
-    if fp.source == "wizard":
+    std = fp.source == "wizard" and project.app_type in ("web", "both") and standard_supported(profile)
+    if std:
+        # The same standard framework as the Framework builder. Generated pages and tests plug into it.
+        profile = prepare_profile(profile)
+        envs = list(db.scalars(select(Environment).where(Environment.project_id == project.id)))
+        base = project.app_url or next((e.base_url for e in envs if e.kind != "production" and e.base_url), "")
+        _reset_workspace_for_standard(root)
+        files.extend(project_framework(profile, project.name, base))
+    elif fp.source == "wizard":
         files.extend(scaffold(profile, project.name))
     elif qa_repo:
         # Existing framework: copy it into the workspace so new files sit beside it.
@@ -244,6 +270,10 @@ def generate(db: Session, project: Project, ai: AILayer, progress=lambda p, m=""
             coll = load_collection(Path(coll_doc.path))
             env = load_environment(Path(env_doc.path)) if env_doc else None
             files.extend(api_tests(coll, env, profile))
+    if std:
+        # Framework and project-layer files are ready as built. Generated pages and tests read values through the settings.
+        files = [adapt(f, profile) if f.kind in ("page", "web", "api") else f for f in files]
+        files += python_packages([f.path for f in files]) if profile.get("language") == "python" else []
     progress(75, "Running quality gates")
     # Write files and run quality gates.
     for old in db.scalars(select(Script).where(Script.project_id == project.id, Script.status == "draft")):

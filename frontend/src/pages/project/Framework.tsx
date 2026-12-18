@@ -128,6 +128,12 @@ function Wizard({ project, onSaved }: { project: TabProps['project']; onSaved: (
   return (
     <Card title="New framework wizard">
       <p className="muted small">Only valid combinations are offered. For example, Cypress offers JavaScript and TypeScript only.</p>
+      {!apiOnly && (
+        <p className="muted small">
+          Web projects get the same standard framework as the Framework builder: page objects, utilities, browser factory, CI files and
+          the themed report. Generated tests go into feature folders inside it. FRAMEWORK_GUIDE.md explains the flow and every utility.
+        </p>
+      )}
       <div className="grid3">
         {!apiOnly && (
           <Field label="1. Tool">

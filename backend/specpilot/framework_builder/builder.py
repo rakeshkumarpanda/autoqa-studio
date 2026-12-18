@@ -102,6 +102,8 @@ class BuildOptions:
     pages_job: bool = False
     #: The sample tests on the public practice shop. Off for project frameworks, whose own generated tests are the examples.
     include_sample: bool = True
+    #: Extra packages the project needs, name to version. Java names are "group:artifact".
+    extra_dependencies: dict[str, str] = field(default_factory=dict)
 
     def normalised(self) -> "BuildOptions":
         tool = (self.tool or "playwright").lower()
@@ -123,7 +125,7 @@ class BuildOptions:
         if not url.endswith("/"):
             url += "/"
         ci_list = [c for c in (self.ci or []) if c in OPTIONS["ci"]]
-        return BuildOptions(tool, lang, build, name, url, browser, ci_list, pkg, bool(self.pages_job), bool(self.include_sample))
+        return BuildOptions(tool, lang, build, name, url, browser, ci_list, pkg, bool(self.pages_job), bool(self.include_sample), {str(k): str(v) for k, v in (self.extra_dependencies or {}).items()})
 
 
 def stack_label(o: BuildOptions) -> str:
@@ -313,6 +315,7 @@ def _node_files(o: BuildOptions) -> dict[str, str]:
     if ts:
         scripts["typecheck"] = "tsc --noEmit"
     scripts["lint:no-sleep"] = "node scripts/check-no-sleep.js"
+    deps.update(o.extra_dependencies)
     pkg = {"name": o.project_name, "version": "1.0.0", "private": True, "description": f"UI test automation with {stack_label(o)}",
            "scripts": scripts, "dependencies": deps, "devDependencies": dict(sorted(dev.items())),
            "engines": {"node": ">=20"}}
@@ -371,6 +374,7 @@ def _python_files(o: BuildOptions) -> dict[str, str]:
     reqs = [f"pytest=={V['pytest']}", f"pytest-rerunfailures=={V['rerun']}", f"pytest-xdist=={V['xdist']}",
             f"openpyxl=={V['openpyxl']}", f"PyYAML=={V['pyyaml']}", f"pypdf=={V['pypdf']}"]
     reqs.insert(0, f"playwright=={V['playwright_py']}" if o.tool == "playwright" else f"selenium=={V['selenium_py']}")
+    reqs += [f"{name}=={version}" for name, version in o.extra_dependencies.items()]
     out = {"pytest.ini": PYTEST_INI, "scripts/check_no_sleep.py": NO_SLEEP_PY}
     if o.build_tool == "poetry":
         deps = "\n".join(f'{r.split("==")[0]} = "{r.split("==")[1]}"' for r in reqs)
@@ -435,6 +439,7 @@ def _java_files(o: BuildOptions) -> dict[str, str]:
         ("org.apache.commons", "commons-csv", V["commons_csv"]),
         ("org.slf4j", "slf4j-simple", V["slf4j"]),
     ]
+    deps += [(*name.split(":", 1), version) for name, version in o.extra_dependencies.items() if ":" in name]
     out = {"scripts/check-no-sleep.sh": NO_SLEEP_SH}
     if o.build_tool == "gradle":
         lines = "\n".join(f"    implementation '{g}:{a}:{v}'" for g, a, v in deps)

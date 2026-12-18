@@ -1,3 +1,4 @@
+import re
 import json
 import py_compile
 import subprocess
@@ -99,3 +100,69 @@ def test_one_sided_limit_boundaries():
     cases = [c for c in offline_cases(SimpleNamespace(app_url="", app_type="web", domain="", settings={}), [r]) if c["test_type"] == "Boundary and edge"]
     exp = {c["test_data"].split()[1]: c["expected"] for c in cases}
     assert "accepted" in exp["2"] and "rejected" in exp["0"]
+
+
+# --------------------------------------------------------------------------- standard framework projects
+
+from specpilot.framework_builder.project import STANDARD_RUNNERS, adapt, prepare_profile, project_framework, python_packages  # noqa: E402
+
+
+def _resolves(path: str, spec: str, paths: set[str]) -> bool:
+    import posixpath
+
+    target = posixpath.normpath(posixpath.join(posixpath.dirname(path), spec))
+    return any(target + ext in paths for ext in (".ts", ".js", ".d.ts", "")) or any(p.startswith(target + "/index.") for p in paths)
+
+
+@pytest.mark.parametrize("tool,lang", list(STANDARD_RUNNERS), ids=[f"{t}-{lang}" for t, lang in STANDARD_RUNNERS])
+def test_project_flow_uses_the_standard_framework(tool, lang, tmp_path):
+    prof = prepare_profile({"tool": tool, "language": lang, "build_tool": "", "runner": STANDARD_RUNNERS[(tool, lang)], "app_type": "web", "login": LOGIN})
+    files = project_framework(prof, "Demo Shop", "https://qa.example.com/")
+    po = page_object("Login", "http://x/login", ELEMENTS, prof, setup=SETUP)
+    jf = journey_test_file("Full journey 1", [{"key": "TC-9", "title": "End-to-end: checkout"}], JOURNEY, prof)
+    tf = make_test_file("Quote", CASES, {"name": "Login", "url": "http://x/login", "elements": ELEMENTS}, prof)
+    generated = [adapt(f, prof) for f in (po, jf, tf)]
+    files += generated
+    files += python_packages([f.path for f in files]) if lang == "python" else []
+    paths = {f.path for f in files}
+    # The same standard framework as the Framework builder, without the practice-shop sample.
+    for must in ("FRAMEWORK_GUIDE.md", "STANDARDS.md", ".github/workflows/ui-tests.yml"):
+        assert must in paths, must
+    assert not [p for p in paths if "sample" in p.lower()]
+    assert not [p for p in paths if "/login/" in p and ("tests/" in p or "e2e/" in p) and p not in {f.path for f in generated}]
+    # A generated page never replaces a standard class.
+    assert "AppLoginPage" in po.code
+    # Tests sit in feature folders and read values through the framework settings.
+    assert "/quote" in tf.path.lower() and "/full-journey-1" in jf.path.replace("_", "-").replace("fulljourney1", "full-journey-1")
+    for f in generated:
+        assert "process.env" not in f.code and "Cypress.env(" not in f.code and "os.environ" not in f.code and "System.getenv" not in f.code, f.path
+        assert "SP_USERNAME" not in f.code and "SP_PASSWORD" not in f.code
+    assert "SP_CARD_NUMBER" in jf.code and "4242" not in jf.code
+    env = next(code for p, code in ((f.path, f.code) for f in files) if p == ".env.example")
+    assert "TEST_USERNAME" in env and "SP_CARD_NUMBER=" in env
+    # Relative imports point at files that exist.
+    for f in files:
+        if f.path.endswith((".ts", ".js")):
+            for spec in re.findall(r"(?:from |require\()'(\.[^']+)'", f.code):
+                assert _resolves(f.path, spec, paths), f"{f.path} imports {spec}"
+    if lang == "java":
+        pkg = prof["base_package"]
+        assert f"package {pkg}.tests." in tf.code and "WebDriver driver = driver();" in tf.code or "Page page = page();" in tf.code
+    for f in files:
+        p = tmp_path / f.path
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(f.code)
+        if p.suffix == ".py":
+            py_compile.compile(str(p), doraise=True)
+        elif p.suffix == ".js" and shutil.which("node"):
+            res = subprocess.run(["node", "--check", str(p)], capture_output=True, text=True)
+            assert res.returncode == 0, (f.path, res.stderr)
+    if lang == "python":
+        mods = [p for p in paths if p.endswith(".py") and p.startswith("tests/")]
+        assert all(any(q == posixpath_dir(m) + "/__init__.py" for q in paths) for m in mods)
+
+
+def posixpath_dir(path: str) -> str:
+    import posixpath
+
+    return posixpath.dirname(path)

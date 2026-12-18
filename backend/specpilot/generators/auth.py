@@ -102,6 +102,9 @@ export async function loginIfNeeded(driver: WebDriver): Promise<boolean> {
   // Some apps redirect to the login form a moment after the page loads. Give them that moment.
   await driver.wait(async () => (await driver.findElements(By.css(LOGIN.password))).length > 0, 3000).catch(() => {});
   if ((await driver.findElements(By.css(LOGIN.password))).length === 0) return false;
+  // Fill the form only after the page scripts have loaded. Otherwise the browser can send the form by itself,
+  // with the values in the address bar, and the sign-in fails.
+  await driver.wait(async () => (await driver.executeScript('return document.readyState')) === 'complete', 15000).catch(() => {});
   await driver.findElement(By.css(LOGIN.user)).sendKeys(credentials.username());
   await driver.findElement(By.css(LOGIN.password)).sendKeys(credentials.password());
   await driver.findElement(By.css(LOGIN.submit)).click();
@@ -130,6 +133,9 @@ async function loginIfNeeded(driver) {
   // Some apps redirect to the login form a moment after the page loads. Give them that moment.
   await driver.wait(async () => (await driver.findElements(By.css(LOGIN.password))).length > 0, 3000).catch(() => {});
   if ((await driver.findElements(By.css(LOGIN.password))).length === 0) return false;
+  // Fill the form only after the page scripts have loaded. Otherwise the browser can send the form by itself,
+  // with the values in the address bar, and the sign-in fails.
+  await driver.wait(async () => (await driver.executeScript('return document.readyState')) === 'complete', 15000).catch(() => {});
   await driver.findElement(By.css(LOGIN.user)).sendKeys(credentials.username());
   await driver.findElement(By.css(LOGIN.password)).sendKeys(credentials.password());
   await driver.findElement(By.css(LOGIN.submit)).click();
@@ -255,6 +261,11 @@ def login_if_needed(driver: WebDriver) -> bool:
         time.sleep(0.25)
     if not driver.find_elements(By.CSS_SELECTOR, LOGIN["password"]):
         return False
+    # Fill the form only after the page scripts have loaded. Otherwise the browser can send the form by itself,
+    # with the values in the address bar, and the sign-in fails.
+    loaded_by = time.time() + 15
+    while time.time() < loaded_by and driver.execute_script("return document.readyState") != "complete":
+        time.sleep(0.2)
     driver.find_element(By.CSS_SELECTOR, LOGIN["user"]).send_keys(env("SP_USERNAME"))
     driver.find_element(By.CSS_SELECTOR, LOGIN["password"]).send_keys(env("SP_PASSWORD"))
     driver.find_element(By.CSS_SELECTOR, LOGIN["submit"]).click()
@@ -342,6 +353,13 @@ public final class Login {
             try { Thread.sleep(250); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
         }
         if (driver.findElements(By.cssSelector(PASSWORD)).isEmpty()) return false;
+        // Fill the form only after the page scripts have loaded. Otherwise the browser can send the form by itself,
+        // with the values in the address bar, and the sign-in fails.
+        long loaded = System.currentTimeMillis() + 15000;
+        while (System.currentTimeMillis() < loaded
+                && !"complete".equals(((org.openqa.selenium.JavascriptExecutor) driver).executeScript("return document.readyState"))) {
+            try { Thread.sleep(200); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+        }
         driver.findElement(By.cssSelector(USER)).sendKeys(Credentials.username());
         driver.findElement(By.cssSelector(PASSWORD)).sendKeys(Credentials.password());
         driver.findElement(By.cssSelector(SUBMIT)).click();

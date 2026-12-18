@@ -47,9 +47,27 @@ DOCKER_IMAGES = {
 }
 
 
-def commands(profile: dict) -> tuple[list[str] | None, list[str]]:
+def is_standard(root: Path) -> bool:
+    """True when the workspace holds the standard framework (written by script generation)."""
+    marker = root / ".autoqa-layout"
+    return marker.exists() and marker.read_text().strip() == "standard"
+
+
+def commands(profile: dict, standard: bool = False) -> tuple[list[str] | None, list[str]]:
     """Return (install command, test command) for the framework."""
     lang, tool, build, runner = profile.get("language"), profile.get("tool"), profile.get("build_tool"), profile.get("runner")
+    if standard:
+        # The standard framework writes reports/junit.xml, results.json and report.html itself.
+        if lang in ("typescript", "javascript"):
+            inst = {"yarn": ["yarn", "install"], "pnpm": ["pnpm", "install"]}.get(build, ["npm", "install", "--no-audit", "--no-fund"])
+            return inst, {"playwright": ["npx", "playwright", "test"], "cypress": ["npx", "cypress", "run"]}.get(tool, ["npm", "test"])
+        if lang == "python":
+            inst = ["poetry", "install"] if build == "poetry" else ["pip", "install", "-q", "-r", "requirements.txt"]
+            return inst, ["python", "-m", "pytest", "-q"]
+        if lang == "java":
+            if build == "gradle":
+                return None, ["gradle", "test", "--continue"]
+            return None, ["mvn", "-B", "-q", "test", "-Dmaven.test.failure.ignore=true"]
     if lang in ("typescript", "javascript"):
         inst = {"yarn": ["yarn", "install"], "pnpm": ["pnpm", "install"]}.get(build, ["npm", "install", "--no-audit", "--no-fund"])
         if tool == "playwright":
@@ -68,6 +86,9 @@ def commands(profile: dict) -> tuple[list[str] | None, list[str]]:
 
 
 def junit_reports(root: Path) -> list[Path]:
+    if is_standard(root):
+        report = root / "reports" / "junit.xml"
+        return [report] if report.exists() else []
     out = []
     for pattern in ("test-results/**/*.xml", "target/surefire-reports/*.xml", "build/test-results/**/*.xml", "results/*.xml"):
         out.extend(root.glob(pattern))
@@ -135,8 +156,16 @@ def _env_for_run(db: Session, project: Project, env: Environment | None, run: Ru
                 secrets.append(str(v))
     e["CI"] = "1"
     e["HEADLESS"] = "1"
+    # Standard frameworks read TEST_USERNAME and TEST_PASSWORD. The app repeats the run itself to find flaky tests.
+    for old, new in (("SP_USERNAME", "TEST_USERNAME"), ("SP_PASSWORD", "TEST_PASSWORD")):
+        if e.get(old):
+            e[new] = e[old]
+    e["RETRIES"] = "0"
+    if env:
+        e["ENV"] = env.kind if env.kind in ("dev", "qa", "staging") else "qa"
     if settings.browser_path:
         e["PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"] = settings.browser_path
+        e["BROWSER_EXECUTABLE_PATH"] = settings.browser_path
     _ = run
     return e, secrets, token
 
@@ -145,7 +174,7 @@ def _exec(cmd: list[str], root: Path, env: dict, docker_image: str | None, timeo
     if docker_image and shutil.which("docker"):
         env_args: list[str] = []
         for k, v in env.items():
-            if k.startswith(("SP_", "PM_", "BASE_URL", "SPECPILOT_", "CI", "HEADLESS")):
+            if k.startswith(("SP_", "PM_", "BASE_URL", "SPECPILOT_", "CI", "HEADLESS", "TEST_USERNAME", "TEST_PASSWORD", "RETRIES", "ENV")):
                 env_args += ["-e", k]
         full = ["docker", "run", "--rm", "--network", "host", "-v", f"{root}:/work", "-w", "/work", *env_args, docker_image, *cmd]
     else:
@@ -177,7 +206,7 @@ def execute(db: Session, project: Project, run: Run, ai: AILayer, install: bool 
         ok, why, env = is_allowed(project.app_url, envs)
         if not ok:
             raise PermissionError(why)
-    install_cmd, test_cmd = commands(profile)
+    install_cmd, test_cmd = commands(profile, is_standard(root))
     if not test_cmd:
         raise ValueError("No test command for this framework")
     env_vars, secrets, token = _env_for_run(db, project, env, run)

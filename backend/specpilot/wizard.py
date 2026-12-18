@@ -6,15 +6,17 @@ languages, build tools, runners and API libraries valid for that tool.
 
 from __future__ import annotations
 
+# UI tools offer only the runner of the standard framework (the same one the Framework builder makes),
+# so every project gets the same layout, report and CI files.
 MATRIX: dict[str, dict[str, dict]] = {
     "selenium": {
-        "java": {"build": ["maven", "gradle"], "runner": ["testng", "junit5"], "api": ["rest-assured", "java-httpclient"], "api_required": True},
+        "java": {"build": ["maven", "gradle"], "runner": ["testng"], "api": ["rest-assured", "java-httpclient"], "api_required": True},
         "python": {"build": ["pip", "poetry"], "runner": ["pytest"], "api": ["requests", "httpx"], "api_required": True},
-        "javascript": {"build": ["npm", "yarn", "pnpm"], "runner": ["mocha", "jest"], "api": ["axios", "supertest"], "api_required": True},
-        "typescript": {"build": ["npm", "yarn", "pnpm"], "runner": ["mocha", "jest"], "api": ["axios", "supertest"], "api_required": True},
+        "javascript": {"build": ["npm", "yarn", "pnpm"], "runner": ["mocha"], "api": ["axios", "supertest"], "api_required": True},
+        "typescript": {"build": ["npm", "yarn", "pnpm"], "runner": ["mocha"], "api": ["axios", "supertest"], "api_required": True},
     },
     "playwright": {
-        "java": {"build": ["maven", "gradle"], "runner": ["junit5", "testng"], "api": ["playwright-request", "rest-assured"], "api_required": False},
+        "java": {"build": ["maven", "gradle"], "runner": ["testng"], "api": ["playwright-request", "rest-assured"], "api_required": False},
         "python": {"build": ["pip", "poetry"], "runner": ["pytest"], "api": ["playwright-request", "requests"], "api_required": False},
         "javascript": {"build": ["npm", "yarn", "pnpm"], "runner": ["playwright-test"], "api": ["playwright-request"], "api_required": False},
         "typescript": {"build": ["npm", "yarn", "pnpm"], "runner": ["playwright-test"], "api": ["playwright-request"], "api_required": False},
