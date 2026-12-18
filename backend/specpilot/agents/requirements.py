@@ -234,7 +234,17 @@ Output a JSON array of objects with keys: kind (requirement | business_rule), mo
 
 
 def _page_title(page) -> str:
-    return (page.name or "").replace("Page", " page").strip() or page.url
+    name = (page.name or "").strip()
+    # "Products | PracticeCart" -> "Products": the site name adds nothing to a requirement.
+    name = re.split(r"\s+[|\u2013\u2014-]\s+", name)[0].strip() if re.search(r"\s[|\u2013\u2014-]\s", name) else name
+    return name.replace("Page", " page").strip() or page.url
+
+
+def _clean_label(text: str) -> tuple[str, bool]:
+    """Collapse whitespace and read a trailing asterisk as 'required'."""
+    t = re.sub(r"\s+", " ", text or "").strip()
+    star = t.endswith("*")
+    return t.rstrip("* ").strip(), star
 
 
 CART_WORDS = re.compile(r"(?i)\b(cart|basket|bag)\b")
@@ -258,6 +268,7 @@ def offline_from_exploration(pages: list, login_flow: dict | None = None) -> lis
     seen_api: set[str] = set()
     seen_links: set[str] = set()
     seen_actions: set[str] = set()
+    seen_components: set[str] = set()
 
     def add(module, kind, feature, title, desc, conf, ref):
         t = title.strip()
@@ -277,8 +288,13 @@ def offline_from_exploration(pages: list, login_flow: dict | None = None) -> lis
         actions = [e for e in els if e.get("kind") == "button" and (e.get("label") or "").strip()]
         links = [e for e in els if e.get("kind") == "link" and (e.get("label") or "").strip()]
         a = lambda kind, feature, title, desc, conf=0.7: add(module, kind, feature, title, desc, conf, ref)  # noqa: E731
+        for e in fields + actions + links:
+            e["label"], star = _clean_label(e.get("label") or e.get("name") or "")
+            if star and e in fields:
+                e["required"] = True
         button_text = " ".join(b.get("label", "") for b in actions)
-        is_form = bool(meta.get("forms")) or any(f.get("required") for f in fields)
+        data_fields = [f for f in fields if f.get("data_type") != "search" and not re.search(r"(?i)search|sort|filter|category|status", f.get("label", ""))]
+        is_form = any(f.get("required") for f in fields) or (bool(meta.get("forms")) and len(data_fields) >= 2)
 
         # Page level
         a("requirement", "Page load", f"{module} opens and shows its controls",
@@ -303,7 +319,9 @@ def offline_from_exploration(pages: list, login_flow: dict | None = None) -> lis
         if meta.get("prices"):
             a("business_rule", "Pricing", f"Prices on {module} use one currency format",
               f"All {meta['prices']} price(s) show the same currency symbol, thousand separators and two decimals where used.", 0.6)
-        if meta.get("has_search"):
+        search_label = next((f.get("label", "") for f in fields if f.get("data_type") == "search" or re.search(r"(?i)search", f.get("label", ""))), "search")
+        if meta.get("has_search") and f"search:{search_label}" not in seen_components:
+            seen_components.add(f"search:{search_label}")
             a("requirement", "Search", f"Search on {module} returns matching results",
               "Searching for a known item shows only matching items. Search is not case sensitive and ignores leading and trailing spaces.", 0.7)
             a("business_rule", "Search", f"Search on {module} handles no results and empty input",
@@ -388,7 +406,7 @@ def offline_from_exploration(pages: list, login_flow: dict | None = None) -> lis
               f"Clicking {main.get('label')} twice quickly does not create two records or two orders.", 0.5)
         for b in actions[:20]:
             lbl = b.get("label", "").strip()[:60]
-            if lbl.lower() in seen_actions:
+            if lbl.lower() in seen_actions or re.match(r"^\w\s", lbl) or any(lbl.lower() == f.get("label", "").lower() for f in fields) or lbl.lower() in ("search", "go", "ok"):
                 continue
             seen_actions.add(lbl.lower())
             if b.get("irreversible"):

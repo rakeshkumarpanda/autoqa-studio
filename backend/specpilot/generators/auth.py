@@ -42,6 +42,8 @@ export async function loginIfNeeded(page: Page): Promise<boolean> {
   await page.locator(LOGIN.user).fill(credentials.username());
   await page.locator(LOGIN.password).fill(credentials.password());
   await page.locator(LOGIN.submit).click();
+  // Wait until the login form goes away (some sites redirect after a short delay).
+  await page.locator(LOGIN.password).first().waitFor({ state: 'hidden', timeout: 20000 }).catch(() => {});
   await page.waitForLoadState('networkidle');
   if (LOGIN.otp && (await page.locator(LOGIN.otp).count()) > 0) {
     const code = await otpProvider().getOtp(new URL(page.url()).hostname);
@@ -66,6 +68,8 @@ async function loginIfNeeded(page) {
   await page.locator(LOGIN.user).fill(credentials.username());
   await page.locator(LOGIN.password).fill(credentials.password());
   await page.locator(LOGIN.submit).click();
+  // Wait until the login form goes away (some sites redirect after a short delay).
+  await page.locator(LOGIN.password).first().waitFor({ state: 'hidden', timeout: 20000 }).catch(() => {});
   await page.waitForLoadState('networkidle');
   if (LOGIN.otp && (await page.locator(LOGIN.otp).count()) > 0) {
     const code = await otpProvider().getOtp(new URL(page.url()).hostname);
@@ -93,7 +97,8 @@ export async function loginIfNeeded(driver: WebDriver): Promise<boolean> {
   await driver.findElement(By.css(LOGIN.user)).sendKeys(credentials.username());
   await driver.findElement(By.css(LOGIN.password)).sendKeys(credentials.password());
   await driver.findElement(By.css(LOGIN.submit)).click();
-  await driver.sleep(500);
+  // Wait until the login form goes away (some sites redirect after a short delay).
+  await driver.wait(async () => (await driver.findElements(By.css(LOGIN.password))).length === 0, 20000).catch(() => {});
   if (LOGIN.otp && (await driver.findElements(By.css(LOGIN.otp))).length > 0) {
     const code = await otpProvider().getOtp(new URL(await driver.getCurrentUrl()).hostname);
     await driver.findElement(By.css(LOGIN.otp)).sendKeys(code);
@@ -118,7 +123,8 @@ async function loginIfNeeded(driver) {
   await driver.findElement(By.css(LOGIN.user)).sendKeys(credentials.username());
   await driver.findElement(By.css(LOGIN.password)).sendKeys(credentials.password());
   await driver.findElement(By.css(LOGIN.submit)).click();
-  await driver.sleep(500);
+  // Wait until the login form goes away (some sites redirect after a short delay).
+  await driver.wait(async () => (await driver.findElements(By.css(LOGIN.password))).length === 0, 20000).catch(() => {});
   if (LOGIN.otp && (await driver.findElements(By.css(LOGIN.otp))).length > 0) {
     const code = await otpProvider().getOtp(new URL(await driver.getCurrentUrl()).hostname);
     await driver.findElement(By.css(LOGIN.otp)).sendKeys(code);
@@ -142,6 +148,7 @@ Cypress.Commands.add('loginIfNeeded', () => {
     cy.get(LOGIN.user).type(Cypress.env('SP_USERNAME'), { log: false });
     cy.get(LOGIN.password).type(Cypress.env('SP_PASSWORD'), { log: false });
     cy.get(LOGIN.submit).click();
+    cy.get(LOGIN.password, { timeout: 20000 }).should('not.exist');
     if (LOGIN.otp) {
       cy.get('body').then(($b) => {
         if ($b.find(LOGIN.otp).length === 0) return;
@@ -190,6 +197,11 @@ def login_if_needed(page: Page) -> bool:
     page.locator(LOGIN["user"]).fill(env("SP_USERNAME"))
     page.locator(LOGIN["password"]).fill(env("SP_PASSWORD"))
     page.locator(LOGIN["submit"]).click()
+    # Wait until the login form goes away (some sites redirect after a short delay).
+    try:
+        page.locator(LOGIN["password"]).first.wait_for(state="hidden", timeout=20000)
+    except Exception:  # noqa: BLE001 - the next step reports a failed sign-in
+        pass
     page.wait_for_load_state("networkidle")
     if LOGIN["otp"] and page.locator(LOGIN["otp"]).count() > 0:
         code = otp_provider().get_otp(urlparse(page.url).hostname or "")
@@ -223,7 +235,10 @@ def login_if_needed(driver: WebDriver) -> bool:
     driver.find_element(By.CSS_SELECTOR, LOGIN["user"]).send_keys(env("SP_USERNAME"))
     driver.find_element(By.CSS_SELECTOR, LOGIN["password"]).send_keys(env("SP_PASSWORD"))
     driver.find_element(By.CSS_SELECTOR, LOGIN["submit"]).click()
-    time.sleep(0.5)
+    # Wait until the login form goes away (some sites redirect after a short delay).
+    deadline = time.time() + 20
+    while time.time() < deadline and driver.find_elements(By.CSS_SELECTOR, LOGIN["password"]):
+        time.sleep(0.3)
     if LOGIN["otp"] and driver.find_elements(By.CSS_SELECTOR, LOGIN["otp"]):
         code = otp_provider().get_otp(urlparse(driver.current_url).hostname or "")
         driver.find_element(By.CSS_SELECTOR, LOGIN["otp"]).send_keys(code)
@@ -234,7 +249,9 @@ def login_if_needed(driver: WebDriver) -> bool:
 
 JAVA_PW = """package __PKG__.support;
 
+import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
+import com.microsoft.playwright.options.WaitForSelectorState;
 import java.net.URI;
 
 /** Sign-in helper. Selectors were recorded by SpecPilot exploration. Values come from environment variables only. */
@@ -253,6 +270,12 @@ public final class Login {
         page.locator(USER).fill(Credentials.username());
         page.locator(PASSWORD).fill(Credentials.password());
         page.locator(SUBMIT).click();
+        // Wait until the login form goes away (some sites redirect after a short delay).
+        try {
+            page.locator(PASSWORD).first().waitFor(new Locator.WaitForOptions().setState(WaitForSelectorState.HIDDEN).setTimeout(20000));
+        } catch (RuntimeException e) {
+            // The next step reports a failed sign-in.
+        }
         page.waitForLoadState();
         if (!OTP.isEmpty() && page.locator(OTP).count() > 0) {
             String code = OtpProvider.fromEnv().getOtp(URI.create(page.url()).getHost());
@@ -287,7 +310,11 @@ public final class Login {
         driver.findElement(By.cssSelector(USER)).sendKeys(Credentials.username());
         driver.findElement(By.cssSelector(PASSWORD)).sendKeys(Credentials.password());
         driver.findElement(By.cssSelector(SUBMIT)).click();
-        pause();
+        // Wait until the login form goes away (some sites redirect after a short delay).
+        long deadline = System.currentTimeMillis() + 20000;
+        while (System.currentTimeMillis() < deadline && !driver.findElements(By.cssSelector(PASSWORD)).isEmpty()) {
+            pause();
+        }
         if (!OTP.isEmpty() && !driver.findElements(By.cssSelector(OTP)).isEmpty()) {
             String code = OtpProvider.fromEnv().getOtp(URI.create(driver.getCurrentUrl()).getHost());
             driver.findElement(By.cssSelector(OTP)).sendKeys(code);

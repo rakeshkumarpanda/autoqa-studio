@@ -359,7 +359,7 @@ class Explorer:
             submit = page.locator("button[type=submit], input[type=submit], button:has-text('Sign in'), button:has-text('Log in'), button:has-text('Login')").first
             self.login_flow.update({"login_path": urlparse(page.url).path or "/", "user": css_of(user_box), "password": css_of(pwd_box), "submit": css_of(submit)})
             submit.click()
-            page.wait_for_load_state("networkidle", timeout=20000)
+            self._wait_form_gone(page, "input[type=password]")
             record(self.db, "exploration_login", self.project.id, actor="agent", site=site, environment=env.name, attempt=self.login_attempts)
             return "ok"
         if info.get("hasOtp") or re.search(r"(?i)/(mfa|2fa|otp|verify|verification)", page.url):
@@ -379,7 +379,7 @@ class Explorer:
             self.login_flow.update({"otp_path": urlparse(page.url).path, "otp": css_of(otp_box), "otp_submit": css_of(otp_btn)})
             otp_box.fill(code)
             otp_btn.click()
-            page.wait_for_load_state("networkidle", timeout=20000)
+            self._wait_form_gone(page, "input[autocomplete=one-time-code], input[name*=otp i], input[id*=otp i], input[name*=code i], input[name*=verification i]")
             record(self.db, "exploration_otp", self.project.id, actor="agent", site=site, environment=env.name)
             return "ok"
         return "ok"
@@ -412,6 +412,7 @@ class Explorer:
             scope = start_path if start_path.endswith("/") else start_path.rsplit("/", 1)[0] + "/"
             templates: dict[str, int] = {}
             signatures: set[str] = set()
+            captured: set[str] = set()
 
             def page_key(u: str) -> str:
                 base, _, frag = u.partition("#")
@@ -429,6 +430,10 @@ class Explorer:
                 k = page_key(nxt)
                 if k in seen or k in (page_key(q) for q in queue):
                     return
+                # Sort, filter, search and paging links show the same screen with other data.
+                if pu.query and re.fullmatch(r"(?i)((sort|order|category|cat|filter|q|query|search|page|limit|view|status|brand|min|max|price)[^=]*=[^&]*&?)+", pu.query):
+                    if any(page_key(x).split("?")[0] == k.split("?")[0] for x in list(seen) + queue):
+                        return
                 tpl = re.sub(r"\d+", "{n}", k)
                 if templates.get(tpl, 0) >= 2:
                     return  # same screen with another id, two samples are enough
@@ -465,12 +470,23 @@ class Explorer:
                             seen.discard(key)
                             queue.insert(0, url)
                             continue
+                landed = page_key(page.url)
+                if landed in captured:
+                    continue  # a redirect or a link brought us back to a screen we already have
                 sig = "|".join(sorted(f"{e['tag']}:{e.get('label') or e.get('text') or e.get('name')}" for e in info["elements"])) + "|" + (info.get("title") or "") + "|" + "|".join((info.get("meta") or {}).get("headings") or [])
                 if sig in signatures:
                     continue
                 signatures.add(sig)
+                captured.add(landed)
+                seen.add(landed)
                 page_entry = self._capture_page(page, info, env)
                 pages_out.append(page_entry)
+                if page_key(page.url) != landed:
+                    try:
+                        page.goto(page_entry["url"], wait_until="domcontentloaded", timeout=30000)
+                        page.wait_for_load_state("networkidle", timeout=10000)
+                    except Exception:  # noqa: BLE001
+                        pass
                 for el in info["elements"]:
                     if el["tag"] == "a" and el.get("href") and not el["href"].startswith(("javascript:", "mailto:", "tel:")) and not UNSAFE_LINK.search(el.get("text", "") + " " + el["href"]):
                         enqueue(urljoin(page.url, el["href"]))
@@ -487,6 +503,18 @@ class Explorer:
             self.project.settings = settings
         record(self.db, "exploration_finished", self.project.id, actor="agent", pages=len(saved), created_data=len(self.created_data))
         return {"pages": len(saved), "network_calls": len(self.network), "login_flow": bool(self.login_flow), "notes": self.notes, "created_data": self.created_data, "warnings": self.ai.warnings}
+
+    @staticmethod
+    def _wait_form_gone(page, selector: str) -> None:
+        """Many sites check the login with a request and redirect after a short delay. Wait for that."""
+        try:
+            page.locator(selector).first.wait_for(state="hidden", timeout=20000)
+        except Exception:  # noqa: BLE001 - the caller checks whether the form is still there
+            pass
+        try:
+            page.wait_for_load_state("networkidle", timeout=15000)
+        except Exception:  # noqa: BLE001
+            pass
 
     def _discover_by_click(self, page, info: dict, enqueue) -> None:
         """Single-page apps route with buttons and menus. Click safe ones and keep any new screen URL."""
@@ -525,6 +553,7 @@ class Explorer:
                     pass
 
     def _capture_page(self, page, info: dict, env: Environment) -> dict:
+        start_url = page.url  # filling a filter or sort box can change the address
         elements = []
         for el in info["elements"]:
             loc = None
@@ -592,7 +621,9 @@ class Explorer:
         except Exception:  # noqa: BLE001
             shot = None
         title = info.get("title") or urlparse(page.url).path.strip("/").split("/")[-1] or "Home"
-        return {"name": title, "url": page.url, "elements": elements, "network": calls[:50], "screenshot": str(shot) if shot else "", "page_text": mask(info.get("text", ""))[:1500], "meta": info.get("meta") or {}, "title": info.get("title", "")}
+        if re.search(r"\s[|\u2013\u2014-]\s", title):
+            title = re.split(r"\s+[|\u2013\u2014-]\s+", title)[0].strip() or title  # drop the site name suffix
+        return {"name": title, "url": start_url, "elements": elements, "network": calls[:50], "screenshot": str(shot) if shot else "", "page_text": mask(info.get("text", ""))[:1500], "meta": info.get("meta") or {}, "title": info.get("title", "")}
 
     def _save(self, pages: list[dict], profile: dict) -> list[PageObject]:
         prof = profile or {"tool": "playwright", "language": "typescript", "runner": "playwright-test", "build_tool": "npm"}
