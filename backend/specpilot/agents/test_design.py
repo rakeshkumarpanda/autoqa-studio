@@ -74,8 +74,15 @@ def offline_cases(project: Project, reqs: list[Requirement]) -> list[dict]:
         if nums and is_limit:
             lo, hi = min(nums), max(nums)
             values = sorted({lo - 1, lo, lo + 1, hi - 1, hi, hi + 1} if lo != hi else {lo - 1, lo, lo + 1})
+            # One number is a one-sided limit: "below 1 is rejected" means 1 and above are fine.
+            lower_only = lo == hi and re.search(r"\b(below|at least|minimum|min|no less than|greater than|more than|positive|or more)\b", low)
             for v in values:
-                inside = lo <= v <= hi if lo != hi else v == lo
+                if lo != hi:
+                    inside = lo <= v <= hi
+                elif lower_only:
+                    inside = v >= lo
+                else:
+                    inside = v <= lo
                 cases.append(_case(r, "Boundary and edge", f"Boundary value {_fmt(v)} for {r.title[:90]}", [
                     (opener, "The screen loads"),
                     (f"Enter the value {_fmt(v)} in the field governed by this rule", "The value is accepted into the field"),

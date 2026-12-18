@@ -502,10 +502,33 @@ SPECPILOT_RUN_TOKEN=
 });
 """))
             base = ("import { Page, Locator } from '@playwright/test';\nimport { loginIfNeeded } from '../support/auth';\n\nexport class BasePage {\n  constructor(readonly page: Page) {}\n" if ts else "const { loginIfNeeded } = require('../support/auth');\n\nclass BasePage {\n  constructor(page) {\n    this.page = page;\n  }\n") + """
-  /** Opens a path. Signs in first when the app shows the login form. */
-  async goto(path""" + (": string" if ts else "") + """) {
+  /**
+   * Opens a path. Signs in first when the app shows the login form.
+   * Screens that need app state (for example items in a cart) replay the setup steps
+   * that exploration recorded. A step whose element is not there is skipped.
+   */
+  async goto(path""" + (": string, setup: [string, string][] = []" if ts else ", setup = []") + """) {
     await this.page.goto(path);
     if (await loginIfNeeded(this.page)) await this.page.goto(path);
+    if (setup.length) {
+      for (const [stepPath, css] of setup) {
+        await this.page.goto(stepPath);
+        await this.page.waitForLoadState('networkidle').catch(() => {});
+        if ((await this.page.locator(css).count()) === 0) continue;
+        await this.page.locator(css).first().click();
+        await this.page.waitForLoadState('networkidle').catch(() => {});
+      }
+      await this.page.goto(path);
+    }
+    if (!this.isOn(path)) {
+      throw new Error(`Precondition not met: opening ${path} landed on ${this.page.url()}. This screen needs app state, for example items in a cart.`);
+    }
+  }
+
+  isOn(path""" + (": string" if ts else "") + """) {
+    const want = new URL(path, 'http://x').pathname.replace(/\\/$/, '');
+    const got = new URL(this.page.url()).pathname.replace(/\\/$/, '');
+    return want === '' || got === want;
   }
 
   async waitForReady() {
@@ -572,7 +595,7 @@ SPECPILOT_RUN_TOKEN=
   return new Builder().forBrowser('chrome').setChromeOptions(options).build();
 }
 """ + ("" if ts else "\nmodule.exports = { createDriver };\n")))
-            files.append(GenFile(f"{page_dir(profile)}/BasePage.{x}", ("import { By, until, WebDriver, WebElement } from 'selenium-webdriver';\nimport { loginIfNeeded } from '../support/auth';\n\nexport class BasePage {\n  constructor(protected driver: WebDriver) {}\n\n  get baseUrl(): string {\n    return process.env.BASE_URL ?? '';\n  }\n\n  /** Opens a path. Signs in first when the app shows the login form. */\n  async goto(path: string): Promise<void> {\n    await this.driver.get(this.baseUrl + path);\n    if (await loginIfNeeded(this.driver)) await this.driver.get(this.baseUrl + path);\n  }\n\n  async find(by: By): Promise<WebElement> {" if ts else "const { until } = require('selenium-webdriver');\nconst { loginIfNeeded } = require('../support/auth');\n\nclass BasePage {\n  constructor(driver) {\n    this.driver = driver;\n  }\n\n  get baseUrl() {\n    return process.env.BASE_URL || '';\n  }\n\n  /** Opens a path. Signs in first when the app shows the login form. */\n  async goto(path) {\n    await this.driver.get(this.baseUrl + path);\n    if (await loginIfNeeded(this.driver)) await this.driver.get(this.baseUrl + path);\n  }\n\n  async find(by) {") + """
+            files.append(GenFile(f"{page_dir(profile)}/BasePage.{x}", ("import { By, until, WebDriver, WebElement } from 'selenium-webdriver';\nimport { loginIfNeeded } from '../support/auth';\n\nexport class BasePage {\n  constructor(protected driver: WebDriver) {}\n\n  get baseUrl(): string {\n    return process.env.BASE_URL ?? '';\n  }\n\n  /** Opens a path. Signs in first when the app shows the login form. Replays the setup steps recorded for screens that need app state. */\n  async goto(path: string, setup: [string, string][] = []): Promise<void> {\n    await this.driver.get(this.baseUrl + path);\n    if (await loginIfNeeded(this.driver)) await this.driver.get(this.baseUrl + path);\n    if (setup.length) {\n      for (const [stepPath, css] of setup) {\n        await this.driver.get(this.baseUrl + stepPath);\n        if ((await this.driver.findElements(By.css(css))).length === 0) continue;\n        await this.click(By.css(css));\n      }\n      await this.driver.get(this.baseUrl + path);\n    }\n    if (!(await this.isOn(path))) {\n      throw new Error(`Precondition not met: opening ${path} landed on ${await this.driver.getCurrentUrl()}. This screen needs app state, for example items in a cart.`);\n    }\n  }\n\n  async isOn(path: string): Promise<boolean> {\n    const want = new URL(path, 'http://x').pathname.replace(/\\/$/, '');\n    const got = new URL(await this.driver.getCurrentUrl()).pathname.replace(/\\/$/, '');\n    return want === '' || got === want;\n  }\n\n  async find(by: By): Promise<WebElement> {" if ts else "const { By, until } = require('selenium-webdriver');\nconst { loginIfNeeded } = require('../support/auth');\n\nclass BasePage {\n  constructor(driver) {\n    this.driver = driver;\n  }\n\n  get baseUrl() {\n    return process.env.BASE_URL || '';\n  }\n\n  /** Opens a path. Signs in first when the app shows the login form. Replays the setup steps recorded for screens that need app state. */\n  async goto(path, setup = []) {\n    await this.driver.get(this.baseUrl + path);\n    if (await loginIfNeeded(this.driver)) await this.driver.get(this.baseUrl + path);\n    if (setup.length) {\n      for (const [stepPath, css] of setup) {\n        await this.driver.get(this.baseUrl + stepPath);\n        if ((await this.driver.findElements(By.css(css))).length === 0) continue;\n        await this.click(By.css(css));\n      }\n      await this.driver.get(this.baseUrl + path);\n    }\n    if (!(await this.isOn(path))) {\n      throw new Error(`Precondition not met: opening ${path} landed on ${await this.driver.getCurrentUrl()}. This screen needs app state, for example items in a cart.`);\n    }\n  }\n\n  async isOn(path) {\n    const want = new URL(path, 'http://x').pathname.replace(/\\/$/, '');\n    const got = new URL(await this.driver.getCurrentUrl()).pathname.replace(/\\/$/, '');\n    return want === '' || got === want;\n  }\n\n  async find(by) {") + """
     return this.driver.wait(until.elementLocated(by), 15000);
   }
 
@@ -616,10 +639,10 @@ SPECPILOT_RUN_TOKEN=
         files.append(GenFile("tests/__init__.py", ""))
         if tool == "playwright":
             files.append(GenFile("conftest.py", '"""Shared fixtures. BASE_URL comes from the environment."""\n\nimport os\n\nimport pytest\nfrom dotenv import load_dotenv\n\nload_dotenv()\n\n\n@pytest.fixture(scope="session")\ndef base_url() -> str:\n    return os.environ.get("BASE_URL", "")\n\n\n@pytest.fixture(scope="session")\ndef browser_context_args(browser_context_args):\n    return {**browser_context_args, "base_url": os.environ.get("BASE_URL", ""), "ignore_https_errors": True}\n\n\n@pytest.fixture(scope="session")\ndef browser_type_launch_args(browser_type_launch_args):\n    exe = os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")\n    return {**browser_type_launch_args, **({"executable_path": exe} if exe else {})}\n'))
-            files.append(GenFile("pages/base_page.py", 'from playwright.sync_api import Locator, Page\n\nfrom support.auth import login_if_needed\n\n\nclass BasePage:\n    def __init__(self, page: Page) -> None:\n        self.page = page\n\n    def goto(self, path: str) -> None:\n        """Open a path. Sign in first when the app shows the login form."""\n        self.page.goto(path)\n        if login_if_needed(self.page):\n            self.page.goto(path)\n\n    def error_messages(self) -> Locator:\n        return self.page.locator("[role=alert], .error, .invalid-feedback, .field-error")\n'))
+            files.append(GenFile("pages/base_page.py", 'from urllib.parse import urlparse\n\nfrom playwright.sync_api import Locator, Page\n\nfrom support.auth import login_if_needed\n\n\nclass BasePage:\n    def __init__(self, page: Page) -> None:\n        self.page = page\n\n    def goto(self, path: str, setup: list | tuple = ()) -> None:\n        """Open a path. Sign in first when the app shows the login form.\n\n        Screens that need app state (for example items in a cart) replay the setup steps\n        that exploration recorded. A step whose element is not there is skipped.\n        """\n        self.page.goto(path)\n        if login_if_needed(self.page):\n            self.page.goto(path)\n        if setup:\n            for step_path, css in setup:\n                self.page.goto(step_path)\n                self.page.wait_for_load_state("networkidle")\n                if self.page.locator(css).count() == 0:\n                    continue\n                self.page.locator(css).first.click()\n                self.page.wait_for_load_state("networkidle")\n            self.page.goto(path)\n        if not self.is_on(path):\n            raise AssertionError(f"Precondition not met: opening {path} landed on {self.page.url}. This screen needs app state, for example items in a cart.")\n\n    def is_on(self, path: str) -> bool:\n        want = urlparse(path).path.rstrip("/")\n        return want == "" or urlparse(self.page.url).path.rstrip("/") == want\n\n    def error_messages(self) -> Locator:\n        return self.page.locator("[role=alert], .error, .invalid-feedback, .field-error")\n'))
         elif tool == "selenium":
             files.append(GenFile("conftest.py", '"""Shared fixtures. BASE_URL comes from the environment."""\n\nimport os\n\nimport pytest\nfrom dotenv import load_dotenv\nfrom selenium import webdriver\n\nload_dotenv()\n\n\n@pytest.fixture(scope="session")\ndef base_url() -> str:\n    return os.environ.get("BASE_URL", "")\n\n\n@pytest.fixture\ndef driver():\n    options = webdriver.ChromeOptions()\n    if os.environ.get("HEADLESS", "1") != "0":\n        options.add_argument("--headless=new")\n    options.add_argument("--window-size=1366,900")\n    d = webdriver.Chrome(options=options)\n    yield d\n    d.quit()\n'))
-            files.append(GenFile("pages/base_page.py", 'from selenium.webdriver.remote.webdriver import WebDriver\nfrom selenium.webdriver.remote.webelement import WebElement\nfrom selenium.webdriver.support import expected_conditions as EC\nfrom selenium.webdriver.support.ui import WebDriverWait\n\nfrom support.auth import login_if_needed\n\n\nclass BasePage:\n    def __init__(self, driver: WebDriver, base_url: str = "") -> None:\n        self.driver = driver\n        self.base_url = base_url\n        self.wait = WebDriverWait(driver, 15)\n\n    def goto(self, path: str) -> None:\n        """Open a path. Sign in first when the app shows the login form."""\n        self.driver.get(self.base_url + path)\n        if login_if_needed(self.driver):\n            self.driver.get(self.base_url + path)\n\n    def find(self, locator) -> WebElement:\n        return self.wait.until(EC.presence_of_element_located(locator))\n\n    def type(self, locator, value: str) -> None:\n        el = self.find(locator)\n        el.clear()\n        el.send_keys(value)\n\n    def click(self, locator) -> None:\n        self.wait.until(EC.element_to_be_clickable(locator)).click()\n\n    def is_visible(self, locator) -> bool:\n        return any(e.is_displayed() for e in self.driver.find_elements(*locator))\n'))
+            files.append(GenFile("pages/base_page.py", 'from urllib.parse import urlparse\n\nfrom selenium.webdriver.remote.webdriver import WebDriver\nfrom selenium.webdriver.remote.webelement import WebElement\nfrom selenium.webdriver.support import expected_conditions as EC\nfrom selenium.webdriver.support.ui import WebDriverWait\n\nfrom support.auth import login_if_needed\n\n\nclass BasePage:\n    def __init__(self, driver: WebDriver, base_url: str = "") -> None:\n        self.driver = driver\n        self.base_url = base_url\n        self.wait = WebDriverWait(driver, 15)\n\n    def goto(self, path: str, setup: list | tuple = ()) -> None:\n        """Open a path. Sign in first when the app shows the login form. Replay the setup steps recorded for screens that need app state."""\n        self.driver.get(self.base_url + path)\n        if login_if_needed(self.driver):\n            self.driver.get(self.base_url + path)\n        if setup:\n            for step_path, css in setup:\n                self.driver.get(self.base_url + step_path)\n                if not self.driver.find_elements("css selector", css):\n                    continue\n                self.click(("css selector", css))\n            self.driver.get(self.base_url + path)\n        if not self.is_on(path):\n            raise AssertionError(f"Precondition not met: opening {path} landed on {self.driver.current_url}. This screen needs app state, for example items in a cart.")\n\n    def is_on(self, path: str) -> bool:\n        want = urlparse(path).path.rstrip("/")\n        return want == "" or urlparse(self.driver.current_url).path.rstrip("/") == want\n\n    def find(self, locator) -> WebElement:\n        return self.wait.until(EC.presence_of_element_located(locator))\n\n    def type(self, locator, value: str) -> None:\n        el = self.find(locator)\n        el.clear()\n        el.send_keys(value)\n\n    def click(self, locator) -> None:\n        self.wait.until(EC.element_to_be_clickable(locator)).click()\n\n    def is_visible(self, locator) -> bool:\n        return any(e.is_displayed() for e in self.driver.find_elements(*locator))\n'))
         else:
             files.append(GenFile("conftest.py", '"""Shared fixtures for API tests."""\n\nimport os\n\nimport pytest\nfrom dotenv import load_dotenv\n\nload_dotenv()\n\n\n@pytest.fixture(scope="session")\ndef base_url() -> str:\n    return os.environ.get("BASE_URL", "")\n'))
         install = "poetry install" if build == "poetry" else "pip install -r requirements.txt" + (" && playwright install chromium" if tool == "playwright" else "")
@@ -697,8 +720,32 @@ public abstract class BasePage {{
 
     /** Opens a path. Signs in first when the app shows the login form. */
     protected void goTo(String path) {{
+        goTo(path, new String[0][]);
+    }}
+
+    /** Opens a path. Replays the setup steps recorded for screens that need app state (for example items in a cart). */
+    protected void goTo(String path, String[][] setup) {{
         page.navigate(baseUrl() + path);
         if (Login.ifNeeded(page)) page.navigate(baseUrl() + path);
+        if (setup.length > 0) {{
+            for (String[] step : setup) {{
+                page.navigate(baseUrl() + step[0]);
+                page.waitForLoadState(com.microsoft.playwright.options.LoadState.NETWORKIDLE);
+                if (page.locator(step[1]).count() == 0) continue;
+                page.locator(step[1]).first().click();
+                page.waitForLoadState(com.microsoft.playwright.options.LoadState.NETWORKIDLE);
+            }}
+            page.navigate(baseUrl() + path);
+        }}
+        if (!isOn(path)) {{
+            throw new AssertionError("Precondition not met: opening " + path + " landed on " + page.url() + ". This screen needs app state, for example items in a cart.");
+        }}
+    }}
+
+    protected boolean isOn(String path) {{
+        String want = java.net.URI.create("http://x" + (path.startsWith("/") ? path : "/" + path)).getPath().replaceAll("/$", "");
+        String got = java.net.URI.create(page.url()).getPath().replaceAll("/$", "");
+        return want.isEmpty() || got.equals(want);
     }}
 
     public Locator errorMessages() {{
@@ -757,8 +804,30 @@ public abstract class BasePage {{
 
     /** Opens a path. Signs in first when the app shows the login form. */
     protected void goTo(String path) {{
+        goTo(path, new String[0][]);
+    }}
+
+    /** Opens a path. Replays the setup steps recorded for screens that need app state (for example items in a cart). */
+    protected void goTo(String path, String[][] setup) {{
         driver.get(baseUrl() + path);
         if (Login.ifNeeded(driver)) driver.get(baseUrl() + path);
+        if (setup.length > 0) {{
+            for (String[] step : setup) {{
+                driver.get(baseUrl() + step[0]);
+                if (driver.findElements(By.cssSelector(step[1])).isEmpty()) continue;
+                click(By.cssSelector(step[1]));
+            }}
+            driver.get(baseUrl() + path);
+        }}
+        if (!isOn(path)) {{
+            throw new AssertionError("Precondition not met: opening " + path + " landed on " + driver.getCurrentUrl() + ". This screen needs app state, for example items in a cart.");
+        }}
+    }}
+
+    protected boolean isOn(String path) {{
+        String want = java.net.URI.create("http://x" + (path.startsWith("/") ? path : "/" + path)).getPath().replaceAll("/$", "");
+        String got = java.net.URI.create(driver.getCurrentUrl()).getPath().replaceAll("/$", "");
+        return want.isEmpty() || got.equals(want);
     }}
 
     protected WebElement find(By by) {{

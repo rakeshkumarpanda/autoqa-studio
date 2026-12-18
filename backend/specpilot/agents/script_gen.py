@@ -27,7 +27,7 @@ from ..generators.codegen import GenFile, page_object, test_file
 from ..generators.scaffold import scaffold
 from ..ingestion.code_index import tokens
 from ..ingestion.postman import load_collection, load_environment
-from ..models import Document, FrameworkProfile, PageObject, Project, Repository, Script, TestCase
+from ..models import Environment, Document, FrameworkProfile, PageObject, Project, Repository, Script, TestCase
 from .framework_analysis import summary
 from .triage import assertions_preserved
 
@@ -154,6 +154,8 @@ def generate(db: Session, project: Project, ai: AILayer, progress=lambda p, m=""
     profile["app_type"] = project.app_type
     profile["scaffold"] = fp.source == "wizard"
     profile["login"] = (project.settings or {}).get("login_flow") or {}
+    # Buttons such as "Proceed to payment" are only pressed when a test environment allows irreversible actions.
+    profile["allow_irreversible"] = any(e.allow_irreversible and e.kind != "production" for e in db.scalars(select(Environment).where(Environment.project_id == project.id)))
     root = workspace(project)
     qa_repo = db.scalar(select(Repository).where(Repository.project_id == project.id, Repository.role == "qa", Repository.status == "indexed"))
     files: list[GenFile] = []
@@ -170,7 +172,7 @@ def generate(db: Session, project: Project, ai: AILayer, progress=lambda p, m=""
         ai.warnings.append(note)
         profile["login"] = (project.settings or {}).get("login_flow") or {}
     for po in pages:
-        gen = page_object(po.name, po.url, po.elements, profile)
+        gen = page_object(po.name, po.url, po.elements, profile, setup=(po.checks or {}).get("setup"))
         po.path, po.code = gen.path, gen.code
         files.append(gen)
     cases = [c for c in db.scalars(select(TestCase).where(TestCase.project_id == project.id)) if c.decision in ("Approve", "Modify") or c.status == "Approved"]

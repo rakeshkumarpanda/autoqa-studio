@@ -284,6 +284,7 @@ class Explorer:
         self.login_attempts = 0
         self.login_flow: dict = {}
         self.notes: list[str] = []
+        self.state_actions: list[dict] = []  # clicks that changed app state, replayed by screens that need it
         self.artifacts = settings.data_dir / "artifacts" / f"project-{project.id}"
         self.artifacts.mkdir(parents=True, exist_ok=True)
 
@@ -480,6 +481,7 @@ class Explorer:
                 captured.add(landed)
                 seen.add(landed)
                 page_entry = self._capture_page(page, info, env)
+                page_entry["setup"] = list(self.state_actions)
                 pages_out.append(page_entry)
                 if page_key(page.url) != landed:
                     try:
@@ -534,8 +536,10 @@ class Explorer:
             if not cands:
                 continue
             tried += 1
+            loc = page.locator(to_playwright_selector(cands[0])).first
+            css = css_of(loc)
             try:
-                page.locator(to_playwright_selector(cands[0])).first.click(timeout=3000)
+                loc.click(timeout=3000)
                 page.wait_for_load_state("networkidle", timeout=5000)
             except Exception:  # noqa: BLE001
                 continue
@@ -547,6 +551,13 @@ class Explorer:
                 except Exception:  # noqa: BLE001
                     return
             else:
+                # A click that stays on the screen can change app state (add to cart, select a plan).
+                # Keep it as a setup step: screens that need that state replay it in the tests.
+                if css and not re.search(r"(?i)menu|toggle|user|account|profile|close|cancel|help|theme|language|decrease|minus", label + " " + css):
+                    step = {"path": re.sub(r"^https?://[^/]+", "", here) or "/", "css": css}
+                    if step not in self.state_actions:
+                        self.state_actions.append(step)
+                        self.state_actions = self.state_actions[-3:]
                 try:
                     page.keyboard.press("Escape")
                 except Exception:  # noqa: BLE001
@@ -573,7 +584,7 @@ class Explorer:
                 "required": bool(el.get("required")), "pattern": el.get("pattern", ""), "min": el.get("min", ""), "max": el.get("max", ""),
                 "maxlength": el.get("maxlength", ""), "minlength": el.get("minlength", ""), "options": el.get("options", []), "locator": loc,
                 "sensitive": el.get("type") == "password" or el.get("autocomplete") == "one-time-code",
-                "irreversible": bool(IRREVERSIBLE.search(el.get("text", "") + " " + el.get("label", ""))),
+                "irreversible": kind_of(el) in ("button", "link") and bool(IRREVERSIBLE.search(el.get("text", "") + " " + el.get("label", ""))),
             }
             if item["kind"] in ("input", "textarea") and not item["sensitive"]:
                 item["sample"] = sample_value(el)
@@ -650,12 +661,12 @@ class Explorer:
             names_seen[base] = names_seen.get(base, 0) + 1
             if names_seen[base] > 1:
                 p["name"] = f"{base} {names_seen[base]}"
-            gen = page_object(p["name"], p["url"], p["elements"], prof)
+            gen = page_object(p["name"], p["url"], p["elements"], prof, setup=p.get("setup"))
             unique_count = sum(1 for e in p["elements"] if e["locator"].get("unique", True))
             existing = self.db.scalar(select(PageObject).where(PageObject.project_id == self.project.id, PageObject.url == p["url"]))
             po = existing or PageObject(project_id=self.project.id, name=p["name"], url=p["url"])
             po.name, po.elements, po.network, po.path, po.code = p["name"], p["elements"], p["network"], gen.path, gen.code
-            po.checks = {"total": len(p["elements"]), "unique": unique_count, "screenshot": p.get("screenshot", ""), "page_text": p.get("page_text", ""), "meta": p.get("meta", {}), "title": p.get("title", "")}
+            po.checks = {"total": len(p["elements"]), "unique": unique_count, "screenshot": p.get("screenshot", ""), "page_text": p.get("page_text", ""), "meta": p.get("meta", {}), "title": p.get("title", ""), "setup": p.get("setup") or []}
             self.db.add(po)
             saved.append(po)
         self.db.flush()
@@ -665,7 +676,7 @@ class Explorer:
 def regenerate(db: Session, project: Project, profile: dict) -> int:
     n = 0
     for po in db.scalars(select(PageObject).where(PageObject.project_id == project.id)):
-        gen = page_object(po.name, po.url, po.elements, profile)
+        gen = page_object(po.name, po.url, po.elements, profile, setup=(po.checks or {}).get("setup"))
         po.path, po.code = gen.path, gen.code
         n += 1
     db.flush()

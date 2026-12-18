@@ -38,7 +38,10 @@ export const LOGIN = __CFG__;
 /** Signs in when the page shows the recorded login form. Returns true when it signed in. */
 export async function loginIfNeeded(page: Page): Promise<boolean> {
   if (!LOGIN.user || !LOGIN.password) return false;
-  if ((await page.locator(LOGIN.password).count()) === 0) return false;
+  // Some apps redirect to the login form a moment after the page loads. Give them that moment.
+  await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
+  const shown = await page.locator(LOGIN.password).first().waitFor({ state: 'visible', timeout: 2500 }).then(() => true, () => false);
+  if (!shown) return false;
   await page.locator(LOGIN.user).fill(credentials.username());
   await page.locator(LOGIN.password).fill(credentials.password());
   await page.locator(LOGIN.submit).click();
@@ -64,7 +67,10 @@ const LOGIN = __CFG__;
 /** Signs in when the page shows the recorded login form. Returns true when it signed in. */
 async function loginIfNeeded(page) {
   if (!LOGIN.user || !LOGIN.password) return false;
-  if ((await page.locator(LOGIN.password).count()) === 0) return false;
+  // Some apps redirect to the login form a moment after the page loads. Give them that moment.
+  await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
+  const shown = await page.locator(LOGIN.password).first().waitFor({ state: 'visible', timeout: 2500 }).then(() => true, () => false);
+  if (!shown) return false;
   await page.locator(LOGIN.user).fill(credentials.username());
   await page.locator(LOGIN.password).fill(credentials.password());
   await page.locator(LOGIN.submit).click();
@@ -93,6 +99,8 @@ export const LOGIN = __CFG__;
 /** Signs in when the page shows the recorded login form. Returns true when it signed in. */
 export async function loginIfNeeded(driver: WebDriver): Promise<boolean> {
   if (!LOGIN.user || !LOGIN.password) return false;
+  // Some apps redirect to the login form a moment after the page loads. Give them that moment.
+  await driver.wait(async () => (await driver.findElements(By.css(LOGIN.password))).length > 0, 3000).catch(() => {});
   if ((await driver.findElements(By.css(LOGIN.password))).length === 0) return false;
   await driver.findElement(By.css(LOGIN.user)).sendKeys(credentials.username());
   await driver.findElement(By.css(LOGIN.password)).sendKeys(credentials.password());
@@ -119,6 +127,8 @@ const LOGIN = __CFG__;
 /** Signs in when the page shows the recorded login form. Returns true when it signed in. */
 async function loginIfNeeded(driver) {
   if (!LOGIN.user || !LOGIN.password) return false;
+  // Some apps redirect to the login form a moment after the page loads. Give them that moment.
+  await driver.wait(async () => (await driver.findElements(By.css(LOGIN.password))).length > 0, 3000).catch(() => {});
   if ((await driver.findElements(By.css(LOGIN.password))).length === 0) return false;
   await driver.findElement(By.css(LOGIN.user)).sendKeys(credentials.username());
   await driver.findElement(By.css(LOGIN.password)).sendKeys(credentials.password());
@@ -143,6 +153,8 @@ const LOGIN = __CFG__;
 
 Cypress.Commands.add('loginIfNeeded', () => {
   if (!LOGIN.user || !LOGIN.password) return;
+  // Some apps redirect to the login form a moment after the page loads. Give them that moment.
+  cy.wait(2000);
   cy.get('body').then(($body) => {
     if ($body.find(LOGIN.password).length === 0) return;
     cy.get(LOGIN.user).type(Cypress.env('SP_USERNAME'), { log: false });
@@ -192,7 +204,14 @@ def login_if_needed(page: Page) -> bool:
     """Sign in when the page shows the recorded login form. Returns True when it signed in."""
     if not LOGIN["user"] or not LOGIN["password"]:
         return False
-    if page.locator(LOGIN["password"]).count() == 0:
+    # Some apps redirect to the login form a moment after the page loads. Give them that moment.
+    try:
+        page.wait_for_load_state("networkidle", timeout=10000)
+    except Exception:  # noqa: BLE001 - busy pages never go idle
+        pass
+    try:
+        page.locator(LOGIN["password"]).first.wait_for(state="visible", timeout=2500)
+    except Exception:  # noqa: BLE001 - no login form, nothing to do
         return False
     page.locator(LOGIN["user"]).fill(env("SP_USERNAME"))
     page.locator(LOGIN["password"]).fill(env("SP_PASSWORD"))
@@ -230,6 +249,10 @@ def login_if_needed(driver: WebDriver) -> bool:
     """Sign in when the page shows the recorded login form. Returns True when it signed in."""
     if not LOGIN["user"] or not LOGIN["password"]:
         return False
+    # Some apps redirect to the login form a moment after the page loads. Give them that moment.
+    wait_until = time.time() + 3
+    while time.time() < wait_until and not driver.find_elements(By.CSS_SELECTOR, LOGIN["password"]):
+        time.sleep(0.25)
     if not driver.find_elements(By.CSS_SELECTOR, LOGIN["password"]):
         return False
     driver.find_element(By.CSS_SELECTOR, LOGIN["user"]).send_keys(env("SP_USERNAME"))
@@ -266,7 +289,13 @@ public final class Login {
 
     /** Signs in when the page shows the recorded login form. Returns true when it signed in. */
     public static boolean ifNeeded(Page page) {
-        if (USER.isEmpty() || PASSWORD.isEmpty() || page.locator(PASSWORD).count() == 0) return false;
+        if (USER.isEmpty() || PASSWORD.isEmpty()) return false;
+        // Some apps redirect to the login form a moment after the page loads. Give them that moment.
+        try {
+            page.locator(PASSWORD).first().waitFor(new Locator.WaitForOptions().setState(WaitForSelectorState.VISIBLE).setTimeout(3000));
+        } catch (RuntimeException e) {
+            return false;
+        }
         page.locator(USER).fill(Credentials.username());
         page.locator(PASSWORD).fill(Credentials.password());
         page.locator(SUBMIT).click();
@@ -306,7 +335,13 @@ public final class Login {
 
     /** Signs in when the page shows the recorded login form. Returns true when it signed in. */
     public static boolean ifNeeded(WebDriver driver) {
-        if (USER.isEmpty() || PASSWORD.isEmpty() || driver.findElements(By.cssSelector(PASSWORD)).isEmpty()) return false;
+        if (USER.isEmpty() || PASSWORD.isEmpty()) return false;
+        // Some apps redirect to the login form a moment after the page loads. Give them that moment.
+        long appear = System.currentTimeMillis() + 3000;
+        while (System.currentTimeMillis() < appear && driver.findElements(By.cssSelector(PASSWORD)).isEmpty()) {
+            try { Thread.sleep(250); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+        }
+        if (driver.findElements(By.cssSelector(PASSWORD)).isEmpty()) return false;
         driver.findElement(By.cssSelector(USER)).sendKeys(Credentials.username());
         driver.findElement(By.cssSelector(PASSWORD)).sendKeys(Credentials.password());
         driver.findElement(By.cssSelector(SUBMIT)).click();
