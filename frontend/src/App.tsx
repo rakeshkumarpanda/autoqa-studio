@@ -7,6 +7,7 @@ import AISettingsPage from './pages/AISettings';
 import GitAccountsPage from './pages/GitAccounts';
 import RuntimePrompts from './pages/RuntimePrompts';
 import HelpPage, { FirstRunPopup } from './pages/Help';
+import FrameworkBuilderPage from './pages/FrameworkBuilder';
 
 export default function App() {
   const loc = useLocation();
@@ -20,6 +21,7 @@ export default function App() {
         <NavLink to="/" end>
           Projects
         </NavLink>
+        <NavLink to="/framework-builder">Framework builder</NavLink>
         <NavLink to="/settings/ai">AI providers and models</NavLink>
         <NavLink to="/settings/git">Git accounts</NavLink>
         <NavLink to="/help">How to use</NavLink>
@@ -34,6 +36,7 @@ export default function App() {
         <Routes>
           <Route path="/" element={<><ProjectsPage /><FirstRunPopup /></>} />
           <Route path="/help" element={<HelpPage />} />
+          <Route path="/framework-builder" element={<FrameworkBuilderPage />} />
           <Route path="/projects/:id/*" element={<ProjectPage />} />
           <Route path="/settings/ai" element={<AISettingsPage />} />
           <Route path="/settings/git" element={<GitAccountsPage />} />

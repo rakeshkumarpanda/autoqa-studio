@@ -177,6 +177,19 @@ const SECTIONS: Section[] = [
       'After deleting from inside a project you return to the Projects page.',
     ],
   },
+  {
+    id: 'framework-builder',
+    title: '16. Build a framework on its own (no project needed)',
+    where: 'Left menu > Framework builder',
+    steps: [
+      'Choose the Tool, Language, Build tool and Default browser. Only valid combinations are offered.',
+      'Enter the Project name and the address of the application under test, and tick the CI systems you use.',
+      'Keep "AutoQA standard framework" for the recommended structure, or pick "Describe your own structure" and write how your team wants it. The second option needs a connected AI.',
+      'Click Download to get the zip. "What is inside" lists every file, and you can select one to read it.',
+      'Unzip it and open README.md. Run the sample tests first: they use a public practice shop and need no setup.',
+      'Push the folder to your repository. The CI file runs the tests and keeps reports/report.html as a downloadable artifact.',
+    ],
+  },
 ];
 
 export default function HelpPage() {
