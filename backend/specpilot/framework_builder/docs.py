@@ -166,27 +166,17 @@ def _sample(o: "BuildOptions") -> dict[str, str]:
             "folders": f"the sampleshop packages under src/test/java/{pkg}/tests, pages and components"}
 
 
-def readme(o: "BuildOptions") -> str:
-    from .builder import OPTIONS, stack_label
+def _start_here(o: "BuildOptions", sample: dict[str, str]) -> str:
+    if not o.include_sample:
+        return """
+## Start here: your generated tests
 
-    c = _commands(o)
-    sample = _sample(o)
-    ci_names = ", ".join(OPTIONS["ci"][k] for k in o.ci) or "none selected"
-    return f"""# {o.project_name}
+AutoQA Studio wrote the tests in the tests folder from your approved test cases, and the page objects from the
+screens it explored. They use the same structure, utilities and report as any test you add by hand.
+Read FRAMEWORK_GUIDE.md first: it lists every utility and shows how one test runs from start to report.
 
-UI test automation with {stack_label(o)}, built by AutoQA Studio on the AutoQA standard framework.
-The structure, patterns and tools were chosen by a review panel. See STANDARDS.md for the rules.
-
-## Quick start
-
-```bash
-{c['install']}
-cp .env.example .env               # add TEST_USERNAME and TEST_PASSWORD
-{c['all']}
-```
-
-Open `reports/report.html` after the run.
-
+"""
+    return f"""
 ## Start here: the sample tests
 
 The framework comes with working sample tests against a public practice shop, so you can see a full run
@@ -206,14 +196,38 @@ Run them on their own with `{sample['run']}`, then follow one test through the f
 
 When you no longer need them, delete {sample['folders']},
 `test-data/sample-shop-products.csv` and the three SAMPLE_* lines in each `environments/*.env` file.
+"""
 
-## Everyday commands
+
+def readme(o: "BuildOptions") -> str:
+    from .builder import OPTIONS, stack_label
+
+    c = _commands(o)
+    sample = _sample(o)
+    start_here = _start_here(o, sample)
+    ci_names = ", ".join(OPTIONS["ci"][k] for k in o.ci) or "none selected"
+    return f"""# {o.project_name}
+
+UI test automation with {stack_label(o)}, built by AutoQA Studio on the AutoQA standard framework.
+The structure, patterns and tools were chosen by a review panel. See STANDARDS.md for the rules,
+and FRAMEWORK_GUIDE.md for how a test runs and which utility to use for what.
+
+## Quick start
+
+```bash
+{c['install']}
+cp .env.example .env               # add TEST_USERNAME and TEST_PASSWORD
+{c['all']}
+```
+
+Open `reports/report.html` after the run.
+{start_here}## Everyday commands
 
 | What | Command |
 |---|---|
 | Run every test | `{c['all']}` |
 | Run the smoke suite | `{c['smoke']}` |
-| Run only the sample tests | `{sample['run']}` |
+{"| Run only the sample tests | `" + sample['run'] + "` |" if o.include_sample else ""}
 | Watch the browser | `{c['headed']}` |
 | Test another environment | `{c['env']}` |
 | Use another browser | `{c['browser']}` |

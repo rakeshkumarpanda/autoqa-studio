@@ -107,6 +107,29 @@ def test_bad_choices_are_refused_clearly(bad):
         BuildOptions(**bad).normalised()
 
 
+@pytest.mark.parametrize("tool,lang,build_tool", STACKS)
+def test_every_framework_has_a_guide_with_flow_and_utilities(tool, lang, build_tool):
+    guide = _files(tool, lang, build_tool)["FRAMEWORK_GUIDE.md"]
+    for heading in ("How a test runs", "What goes where", "Utilities: which one to use for what", "Settings",
+                    "Adding a test", "When a test fails"):
+        assert heading in guide, heading
+    rows = [r for r in guide.splitlines() if r.startswith("| `") and "(" in r.split("|")[1]]
+    assert len(rows) > 40, "utility functions missing from the guide"
+    assert not [r for r in rows if r.rstrip().endswith("|  |")], "a utility has no description"
+
+
+@pytest.mark.parametrize("tool,lang,build_tool", STACKS)
+def test_without_the_sample_no_sample_files_or_settings_remain(tool, lang, build_tool):
+    files = _files(tool, lang, build_tool, include_sample=False)
+    leftovers = [p for p in files if any(k in p.lower() for k in ("sample-shop", "sample_shop", "sampleshop"))]
+    assert not leftovers, leftovers
+    for path, code in files.items():
+        if path.startswith("environments/") or path.startswith("cypress.config") or path == "package.json":
+            assert "SAMPLE_" not in code and "test:sample" not in code, path
+    assert "your generated tests" in files["README.md"]
+    assert "FRAMEWORK_GUIDE.md" in files
+
+
 def test_wrong_build_tool_falls_back_to_the_default():
     options = BuildOptions(tool="playwright", language="python", build_tool="maven").normalised()
     assert options.build_tool == "pip"

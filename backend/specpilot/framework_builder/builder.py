@@ -100,6 +100,8 @@ class BuildOptions:
     ci: list[str] = field(default_factory=lambda: list(OPTIONS["ci"]))
     java_package: str = "com.company.automation"
     pages_job: bool = False
+    #: The sample tests on the public practice shop. Off for project frameworks, whose own generated tests are the examples.
+    include_sample: bool = True
 
     def normalised(self) -> "BuildOptions":
         tool = (self.tool or "playwright").lower()
@@ -121,7 +123,7 @@ class BuildOptions:
         if not url.endswith("/"):
             url += "/"
         ci_list = [c for c in (self.ci or []) if c in OPTIONS["ci"]]
-        return BuildOptions(tool, lang, build, name, url, browser, ci_list, pkg, bool(self.pages_job))
+        return BuildOptions(tool, lang, build, name, url, browser, ci_list, pkg, bool(self.pages_job), bool(self.include_sample))
 
 
 def stack_label(o: BuildOptions) -> str:
@@ -158,7 +160,41 @@ def build(options: BuildOptions | dict) -> list[GenFile]:
     files[REPORT_SHELL_PATH[o.language]] = (TEMPLATES / "shared" / "report-shell.html").read_text(encoding="utf-8")
     files.update(_generated(o))
     files.update(ci.ci_files(o))
+    if not o.include_sample:
+        files = _without_sample(files)
+    from .guide import guide
+
+    files["FRAMEWORK_GUIDE.md"] = guide(o, files)
     return [GenFile(path, code) for path, code in sorted(files.items())]
+
+
+SAMPLE_PARTS = ("sample-shop", "sample_shop", "sampleshop")
+
+
+def _without_sample(files: dict[str, str]) -> dict[str, str]:
+    """Removes the sample shop tests and every setting that only they use."""
+    out: dict[str, str] = {}
+    for path, code in files.items():
+        if any(part in path for part in SAMPLE_PARTS):
+            continue
+        if path.startswith("environments/") or path.startswith("cypress.config."):
+            keep = []
+            for line in code.splitlines():
+                if "SAMPLE_" in line or "Sample only" in line or "sample-shop" in line or "sample tests in the sample-shop" in line \
+                        or "published practice account" in line or "together with the sample-shop folders" in line:
+                    continue
+                keep.append(line)
+            code = "\n".join(keep).rstrip("\n") + "\n"
+            if path.startswith("cypress.config.") and "readCsv(" not in code:
+                code = re.sub(r"^(import \{ readCsv \} from '\./src/utils/files/csv-utils';|const \{ readCsv \} = require\('\./src/utils/files/csv-utils'\);)\n", "", code, flags=re.M)
+        if path == "package.json":
+            data = json.loads(code)
+            data.get("scripts", {}).pop("test:sample", None)
+            code = json.dumps(data, indent=2) + "\n"
+        if path == "pytest.ini":
+            code = "\n".join(ln for ln in code.splitlines() if not ln.strip().startswith("sample:")) + "\n"
+        out[path] = code
+    return out
 
 
 def build_zip(options: BuildOptions | dict, files: list[GenFile] | None = None) -> tuple[str, bytes]:
