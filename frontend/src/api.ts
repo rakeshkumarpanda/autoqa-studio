@@ -37,7 +37,7 @@ export const api = {
 export interface Job {
   id: number;
   kind: string;
-  status: 'queued' | 'running' | 'waiting' | 'done' | 'failed';
+  status: 'queued' | 'running' | 'waiting' | 'done' | 'failed' | 'cancelled';
   progress: number;
   message: string;
   result: Record<string, any>;

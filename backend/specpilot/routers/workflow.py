@@ -54,6 +54,21 @@ def get_job(job_id: int, db: Session = Depends(get_db)):
     return out
 
 
+@router.post("/jobs/{job_id}/cancel")
+def cancel_job(job_id: int, db: Session = Depends(get_db)):
+    """Stop a running job and undo what it changed (database rows, generated files, a half-finished run)."""
+    from ..jobs import request_cancel
+
+    j = db.get(Job, job_id)
+    if not j:
+        raise HTTPException(404, "Job not found")
+    if j.status not in ("queued", "running", "waiting"):
+        raise HTTPException(409, f"The task has already ended ({j.status}).")
+    # No database write here: the job may hold the write lock until it stops. The job records the cancel itself.
+    request_cancel(job_id)
+    return {"ok": True}
+
+
 @router.get("/projects/{project_id}/jobs")
 def list_jobs(project_id: int, db: Session = Depends(get_db)):
     from ..jobs import live
@@ -484,6 +499,9 @@ def gen_scripts(project_id: int, body: StartIn | None = None, db: Session = Depe
     p = project_or_404(db, project_id)
 
     def work(db, project, ai, ctx):
+        from ..jobs import snapshot_dir
+
+        ctx.on_cancel(snapshot_dir(script_gen.workspace(project)))  # Cancel puts the framework files back as they were
         res = script_gen.generate(db, project, ai, progress_cb(ctx))
         record(db, "scripts_generated", project.id, actor="agent", files=res["files"], syntax_failures=res["syntax_failures"])
         return res
@@ -574,6 +592,18 @@ def start_run(project_id: int, body: RunIn, db: Session = Depends(get_db)):
     run_id = run.id
 
     def work(db, project, ai, ctx):
+        def undo_run() -> None:
+            # Cancel removes the half-finished run, so the Runs list is as it was before.
+            from ..db import session_scope
+
+            with session_scope() as s:
+                for res in s.scalars(select(Result).where(Result.run_id == run_id)):
+                    s.delete(res)
+                old = s.get(Run, run_id)
+                if old:
+                    s.delete(old)
+
+        ctx.on_cancel(undo_run)
         r = db.get(Run, run_id)
         try:
             return execution.execute(db, project, r, ai, install=body.install, use_docker=body.docker, unattended=body.unattended, progress=progress_cb(ctx))

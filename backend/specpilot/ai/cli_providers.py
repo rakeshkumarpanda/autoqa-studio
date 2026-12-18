@@ -26,6 +26,7 @@ from pathlib import Path
 
 from ..config import settings
 from .base import ChatRequest, ChatResult, ModelInfo, Provider, ProviderError, estimate_tokens
+from ..jobs import run_process
 
 IS_WIN = platform.system() == "Windows"
 IS_MAC = platform.system() == "Darwin"
@@ -97,7 +98,7 @@ def _env(provider: str) -> dict:
 
 
 def _run(args: list[str], provider: str, stdin: str = "", timeout: int = 60, cwd: str | None = None) -> subprocess.CompletedProcess:
-    return subprocess.run(args, input=stdin, capture_output=True, text=True, timeout=timeout, env=_env(provider), cwd=cwd,
+    return run_process(args, input=stdin, capture_output=True, text=True, timeout=timeout, env=_env(provider), cwd=cwd,
                           encoding="utf-8", errors="replace")
 
 

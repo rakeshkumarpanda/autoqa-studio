@@ -70,7 +70,21 @@ def wait_for(prompt_id: int, timeout: int) -> str | None:
     """Block until the person answers or the timeout passes. Marks the prompt answered or timed out."""
     with _lock:
         ev = _events.setdefault(prompt_id, threading.Event())
-    got = ev.wait(timeout)
+    from .jobs import JobCancelled, is_cancelled
+
+    import time
+
+    end = time.monotonic() + timeout
+    got = False
+    while not got and time.monotonic() < end:
+        got = ev.wait(min(1.0, max(0.0, end - time.monotonic())))
+        if not got and is_cancelled():
+            cancel(prompt_id)
+            with session_scope() as db:
+                p = db.get(RuntimePrompt, prompt_id)
+                if p and p.status == "pending":
+                    p.status = "cancelled"
+            raise JobCancelled()
     value = take(prompt_id) if got else None
     with session_scope() as db:
         p = db.get(RuntimePrompt, prompt_id)

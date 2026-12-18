@@ -30,6 +30,7 @@ from ..ingestion.postman import load_collection, load_environment
 from ..models import Environment, Document, FrameworkProfile, PageObject, Project, Repository, Script, TestCase
 from .framework_analysis import summary
 from .triage import assertions_preserved
+from ..jobs import run_process
 
 SYSTEM = """You are a senior test automation engineer. Improve the generated test file so each test performs the steps and checks the expected result of its test case.
 Rules:
@@ -140,7 +141,7 @@ def dry_run(root: Path, profile: dict) -> dict:
     if not cmd:
         return {"ran": False, "ok": None, "message": "Toolchain or dependencies not installed here. Run the dry run in CI or after 'install'."}
     try:
-        r = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=600)
+        r = run_process(cmd, cwd=root, capture_output=True, text=True, timeout=600)
         return {"ran": True, "ok": r.returncode == 0, "command": " ".join(cmd), "message": (r.stdout + r.stderr)[-3000:]}
     except (subprocess.SubprocessError, OSError) as exc:
         return {"ran": True, "ok": False, "command": " ".join(cmd), "message": str(exc)}

@@ -31,6 +31,7 @@ from ..security import mask, mask_known, read_secret
 from .exploration import is_allowed
 from .script_gen import active_profile, workspace
 from .triage import LABELS, TEST_SIDE, assertions_preserved, classify
+from ..jobs import run_process
 
 DOCKER_IMAGES = {
     "playwright-typescript": "mcr.microsoft.com/playwright:v1.49.0-noble",
@@ -150,7 +151,7 @@ def _exec(cmd: list[str], root: Path, env: dict, docker_image: str | None, timeo
     else:
         full = cmd
     try:
-        r = subprocess.run(full, cwd=root, env=env, capture_output=True, text=True, timeout=timeout)
+        r = run_process(full, cwd=root, env=env, capture_output=True, text=True, timeout=timeout)
         return r.returncode, (r.stdout + "\n" + r.stderr)
     except FileNotFoundError as exc:
         return 127, f"Command not found: {exc}"

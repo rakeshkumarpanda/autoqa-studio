@@ -37,7 +37,7 @@ export function useJob(onDone?: (job: Job) => void, resume?: { projectId: number
       try {
         const j = await api.get<Job>(`/api/jobs/${id}`);
         setJob(j);
-        if (j.status === 'done' || j.status === 'failed') {
+        if (j.status === 'done' || j.status === 'failed' || j.status === 'cancelled') {
           window.clearInterval(timer.current);
           doneRef.current?.(j);
         }
@@ -86,7 +86,7 @@ export function JobButton(props: {
 }) {
   const { job, track } = useJob(props.onDone, props.resume);
   const [err, setErr] = useState('');
-  const busy = !!job && !['done', 'failed'].includes(job.status);
+  const busy = !!job && !['done', 'failed', 'cancelled'].includes(job.status);
   const go = async (confirmed: boolean) => {
     setErr('');
     try {
@@ -114,7 +114,21 @@ export function JobButton(props: {
 }
 
 export function JobStatus({ job }: { job: Job }) {
+  const [stopping, setStopping] = useState(false);
+  const [err, setErr] = useState('');
+  const active = job.status === 'running' || job.status === 'queued' || job.status === 'waiting';
   const cls = job.status === 'failed' ? 'error' : job.status === 'done' ? 'ok' : job.status === 'waiting' ? 'warn-text' : 'muted';
+  const cancel = async () => {
+    if (!window.confirm('Cancel this task? SpecPilot stops it and undoes everything it changed, so the project goes back to where it was before you started.')) return;
+    setErr('');
+    setStopping(true);
+    try {
+      await api.post(`/api/jobs/${job.id}/cancel`);
+    } catch (e) {
+      setErr((e as Error).message);
+      setStopping(false);
+    }
+  };
   return (
     <div className={`jobstatus ${cls}`}>
       {(job.status === 'running' || job.status === 'queued') && (
@@ -122,6 +136,12 @@ export function JobStatus({ job }: { job: Job }) {
           <div style={{ width: `${Math.max(3, job.progress)}%` }} />
         </div>
       )}
+      {active && (
+        <button className="small danger" onClick={cancel} disabled={stopping} title="Stop the task and undo its changes">
+          {stopping ? 'Cancelling...' : 'Cancel'}
+        </button>
+      )}
+      {err && <span className="error">{err}</span>}
       <span>
         {job.status === 'waiting' ? 'Waiting for your input. ' : ''}
         {job.status === 'done' && !/^finished\.?$/i.test(job.message) ? 'Finished. ' : ''}

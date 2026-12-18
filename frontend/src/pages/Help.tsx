@@ -77,6 +77,7 @@ const SECTIONS: Section[] = [
       'Leave "Create the test cases right away" ticked to get requirements and test cases together. Untick it to review the requirements first.',
       'Each test case found by the panel says which agent found it in its comments.',
       'Click "Generate test cases" and watch the progress bar. When it finishes, use the link to open the test cases.',
+      'To stop a long task, click Cancel next to its progress bar. SpecPilot stops the task and undoes what it changed: requirements, test cases, explored pages, generated script files and a half-finished test run. The project goes back to the stage it was in before. Actions already done on the test site itself, such as an order placed during Full journey, cannot be undone there.',
     ],
   },
   {

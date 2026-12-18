@@ -446,7 +446,7 @@ function GenerateTests({ project, reload }: TabProps) {
         label="Generate test cases"
         resume={{ projectId: project.id, kind: "autogen" }}
         start={(c) => api.post(`${P(project.id)}/autogen`, { max_pages: maxPages, auto_approve: autoApprove, panel, confirmed: c })}
-        onDone={(j) => { setResult(j.result || null); reload(); }}
+        onDone={(j) => { setResult(j.status === 'done' ? j.result || null : null); reload(); }}
       />
       {result && (
         <div className="notice small" style={{ marginTop: 8 }}>

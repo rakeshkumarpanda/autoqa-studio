@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from ..ai.layer import AILayer, BudgetExceeded, ConfirmationRequired
 from ..db import session_scope
-from ..jobs import JobContext, submit
+from ..jobs import JobCancelled, JobContext, is_cancelled, submit
 from ..models import Project
 
 HIDDEN = {"ciphertext"}
@@ -41,7 +41,10 @@ def run_job(kind: str, project_id: int, work: Callable[[Session, Project, AILaye
             project = db.get(Project, project_id)
             ai = AILayer(db, project_id, run_ref=run_ref or f"{kind}-{ctx.job_id}", confirmed=confirmed)
             try:
-                return work(db, project, ai, ctx) or {}
+                result = work(db, project, ai, ctx) or {}
+                if is_cancelled(ctx.job_id):
+                    raise JobCancelled()  # pressed at the very end: still undo, nothing is committed yet
+                return result
             except ConfirmationRequired as exc:
                 raise RuntimeError(f"Confirmation needed: {exc}. Start again and confirm the cost.") from exc
             except BudgetExceeded as exc:
