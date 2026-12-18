@@ -69,7 +69,9 @@ def offline_cases(project: Project, reqs: list[Requirement]) -> list[dict]:
                 ("Try to submit", "Submission is blocked"),
             ], "The system rejects the input with a clear error message and saves nothing.", data="Invalid class values: empty, wrong type, wrong format", technique="Equivalence partitioning (invalid class)", priority="High"))
         nums = _numbers(text)
-        if nums:
+        # Boundary tests only make sense for a limit, not for any number in the text (counts, ids, years).
+        is_limit = re.search(r"\b(between|at least|at most|minimum|maximum|min|max|characters?|range|limit|limits|up to|no more than|no less than|less than|more than|greater than|below|above|exceed|exceeds|cap|capped|floor)\b", low) or re.search(r"\d\s*(?:to|-|\u2013)\s*\d", low)
+        if nums and is_limit:
             lo, hi = min(nums), max(nums)
             values = sorted({lo - 1, lo, lo + 1, hi - 1, hi, hi + 1} if lo != hi else {lo - 1, lo, lo + 1})
             for v in values:
@@ -164,17 +166,47 @@ def generate(db: Session, project: Project, ai: AILayer, keys: list[str] | None 
     if not reqs:
         raise ValueError("No approved requirements. Approve requirements at gate G1 first.")
     cases: list[dict] = []
-    batch = 8
-    for i in range(0, len(reqs), batch):
-        part = reqs[i : i + batch]
-        progress(10 + int(80 * i / len(reqs)), f"Designing tests for {part[0].key} to {part[-1].key}")
-        payload = [{"key": r.key, "kind": r.kind, "module": r.module, "feature": r.feature, "title": r.title, "description": r.description, "derived": r.derived, "details": r.details} for r in part]
-        context = f"App type: {project.app_type}. Domain: {project.domain}. Client: {project.client}. Product: {project.product}. URL: {project.app_url or 'not given'}."
-        result = ai.complete_json("test_design", SYSTEM, f"{context}\nRequirements:\n{json.dumps(payload, indent=1)}", offline=lambda: None)
-        if result is None:
-            cases = offline_cases(project, reqs)
-            break
-        cases.extend(result if isinstance(result, list) else result.get("cases", []))
+    panel_report: dict = {"used": False}
+    context = f"App type: {project.app_type}. Domain: {project.domain}. Client: {project.client}. Product: {project.product}. URL: {project.app_url or 'not given'}."
+    if ai.is_offline("test_design"):
+        ai.complete_json("test_design", "", "", offline=lambda: None)
+        cases = offline_cases(project, reqs)
+    elif (project.settings or {}).get("agent_panel", True):
+        from .panel import run_panel
+
+        # The rule-based design is the floor. The panel of three agents adds what it misses.
+        floor_all = offline_cases(project, reqs)
+        batch = 12
+        totals = {"proposed": 0, "kept": 0, "dropped": 0, "agents": {}}
+        for i in range(0, len(reqs), batch):
+            part = reqs[i : i + batch]
+            keys_part = {r.key for r in part}
+            floor = [c for c in floor_all if c["requirement_key"] in keys_part]
+            payload = [{"key": r.key, "kind": r.kind, "module": r.module, "feature": r.feature, "title": r.title, "description": r.description, "derived": r.derived, "details": r.details} for r in part]
+            done = 10 + int(80 * i / len(reqs))
+            got, rep = run_panel(
+                ai, "test_design", "test cases", "requirement_key, module, feature, scenario, title, test_type (one of: " + ", ".join(CATEGORIES) + "), technique, priority (High | Medium | Low), preconditions, test_data, steps (array of {action, expected}), expected, automation_candidate (bool)",
+                f"{context}\nRequirements:\n{json.dumps(payload, indent=1)}", floor, progress=lambda j, m="", d=done: progress(d, f"{part[0].key} to {part[-1].key}: {m}"),
+            )
+            cases.extend(got)
+            for k in ("proposed", "kept", "dropped"):
+                totals[k] += rep.get(k, 0)
+            for aid, a in (rep.get("agents") or {}).items():
+                t = totals["agents"].setdefault(aid, {"name": a["name"], "proposed": 0, "added_in_review": 0, "rejected_votes": 0})
+                for k in ("proposed", "added_in_review", "rejected_votes"):
+                    t[k] += a.get(k, 0)
+        panel_report = {"used": True, **totals}
+    else:
+        batch = 8
+        for i in range(0, len(reqs), batch):
+            part = reqs[i : i + batch]
+            progress(10 + int(80 * i / len(reqs)), f"Designing tests for {part[0].key} to {part[-1].key}")
+            payload = [{"key": r.key, "kind": r.kind, "module": r.module, "feature": r.feature, "title": r.title, "description": r.description, "derived": r.derived, "details": r.details} for r in part]
+            result = ai.complete_json("test_design", SYSTEM, f"{context}\nRequirements:\n{json.dumps(payload, indent=1)}", offline=lambda: None)
+            if result is None:
+                cases = offline_cases(project, reqs)
+                break
+            cases.extend(result if isinstance(result, list) else result.get("cases", []))
     # Replace earlier draft cases for these requirements. Reviewed cases stay.
     keys_set = {r.key for r in reqs}
     for old in db.scalars(select(TestCase).where(TestCase.project_id == project.id, TestCase.decision == "")):
@@ -197,6 +229,7 @@ def generate(db: Session, project: Project, ai: AILayer, keys: list[str] | None 
             preconditions=str(c.get("preconditions", "")), test_data=c["test_data"] if isinstance(c.get("test_data"), str) else json.dumps(c.get("test_data", "")),
             steps=steps, expected=str(c.get("expected", "")), automation_candidate=bool(c.get("automation_candidate", True)),
             derived=str(c.get("requirement_key", "")) in derived_keys,
+            **({"comments": f"Found by the {c['panel_agent']} agent"} if c.get("panel_agent") else {}),
         ))
     db.flush()
-    return {"count": len(cases), "warnings": ai.warnings + (["Some derived requirements are still waiting for G1 approval and were not used."] if pending_derived else [])}
+    return {"count": len(cases), "panel": panel_report, "warnings": ai.warnings + (["Some derived requirements are still waiting for G1 approval and were not used."] if pending_derived else [])}

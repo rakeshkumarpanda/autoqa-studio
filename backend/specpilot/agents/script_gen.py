@@ -126,7 +126,7 @@ def dry_run(root: Path, profile: dict) -> dict:
     lang, tool, build = profile.get("language"), profile.get("tool"), profile.get("build_tool")
     cmd: list[str] | None = None
     if lang == "python" and shutil.which("pytest"):
-        cmd = ["pytest", "--collect-only", "-q"]
+        cmd = ["pytest", "--collect-only", "-q", "-o", "addopts=", "-p", "no:xdist"]
     elif lang in ("typescript", "javascript") and (root / "node_modules").exists():
         if tool == "playwright":
             cmd = ["npx", "playwright", "test", "--list"]

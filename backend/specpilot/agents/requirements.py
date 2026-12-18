@@ -298,7 +298,7 @@ def offline_from_exploration(pages: list, login_flow: dict | None = None) -> lis
 
         # Page level
         a("requirement", "Page load", f"{module} opens and shows its controls",
-          f"The screen at {pg.url} loads without errors and shows {len(fields)} input field(s), {len(actions)} button(s) and {len(links)} link(s).", 0.85)
+          f"The screen at {pg.url} loads without errors and shows its input fields, buttons and links.", 0.85)
         if checks.get("title"):
             a("requirement", "Page load", f"{module} shows the browser title \"{checks['title'][:60]}\"", "The browser tab title matches the screen so users can tell tabs apart.", 0.6)
         for h in (meta.get("headings") or [])[:6]:
@@ -307,18 +307,18 @@ def offline_from_exploration(pages: list, login_flow: dict | None = None) -> lis
             a("business_rule", "Access control", f"{module} needs a signed-in user",
               "Opening this screen without signing in sends the user to the sign-in page. After signing in the user returns to this screen.", 0.6)
         if meta.get("images"):
-            a("requirement", "Content", f"All {meta['images']} image(s) on {module} load",
+            a("requirement", "Content", f"All images on {module} load",
               "No image is broken. Each image keeps its proportions on desktop and mobile widths.", 0.65)
             a("business_rule", "Accessibility", f"Images on {module} have alternative text",
-              f"Each meaningful image has alt text for screen readers. {meta.get('images_no_alt', 0)} image(s) had none during exploration.", 0.6)
+              "Each meaningful image has alt text for screen readers." + (" Some images had none during exploration." if meta.get("images_no_alt") else ""), 0.6)
 
         # Lists, catalog, prices
         for rep in (meta.get("repeated") or [])[:2]:
-            a("requirement", "Listing", f"{module} lists {rep['count']} {rep['cls']} item(s) with complete details",
+            a("requirement", "Listing", f"{module} lists its {rep['cls'].replace('-', ' ')} items with complete details",
               "Each item in the list shows its name, image and key details such as price or status. No item is cut off or duplicated.", 0.65)
         if meta.get("prices"):
             a("business_rule", "Pricing", f"Prices on {module} use one currency format",
-              f"All {meta['prices']} price(s) show the same currency symbol, thousand separators and two decimals where used.", 0.6)
+              "All prices show the same currency symbol, thousand separators and two decimals where used.", 0.6)
         search_label = next((f.get("label", "") for f in fields if f.get("data_type") == "search" or re.search(r"(?i)search", f.get("label", ""))), "search")
         if meta.get("has_search") and f"search:{search_label}" not in seen_components:
             seen_components.add(f"search:{search_label}")
@@ -467,29 +467,28 @@ def run_from_exploration(db: Session, project: Project, ai: AILayer, progress=la
     if not pages:
         raise ValueError("Explore the application first. Open the Exploration tab and click Start exploration.")
     progress(20, f"Reading {len(pages)} explored screen(s)")
-    items: list[dict] | None = None
+    base = offline_from_exploration(pages, (project.settings or {}).get("login_flow"))
+    report: dict = {"used": False}
     if not ai.is_offline("test_design"):
         summary = []
         for pg in pages:
-            els = [{k: e.get(k) for k in ("label", "kind", "data_type", "required", "min", "max", "maxlength", "pattern", "options", "irreversible") if e.get(k)}
+            els = [{k: e.get(k) for k in ("label", "kind", "data_type", "required", "min", "max", "minlength", "maxlength", "pattern", "options", "irreversible") if e.get(k)}
                    for e in (pg.elements or []) if not e.get("sensitive")]
             calls = [{"method": c.get("method"), "url": c.get("url"), "fields": list((c.get("request_fields") or {}).keys())} for c in (pg.network or [])]
             meta = (pg.checks or {}).get("meta") or {}
             summary.append(json.dumps({"page": _page_title(pg), "url": pg.url, "title": (pg.checks or {}).get("title", ""), "page_text": ((pg.checks or {}).get("page_text") or "")[:800],
                                        "layout": meta, "elements": els, "api_calls": calls})[:14000])
-        found: list[dict] = []
-        for chunk in chunk_text("\n".join(summary), ai.context_limit_chars("test_design", 120_000)):
-            result = ai.complete_json("test_design", SYSTEM_EXPLORE, f"Domain: {project.domain}. App: {project.app_url}\n\n{chunk}", offline=lambda: None)
-            if result is None:
-                found = []
-                break
-            found.extend(result if isinstance(result, list) else result.get("items", []))
-        items = found or None
-    # The rule set is the floor. AI findings are added on top, never instead.
-    base = offline_from_exploration(pages, (project.settings or {}).get("login_flow"))
-    if items:
-        known = {str(it.get("title", "")).strip().lower() for it in base}
-        items = base + [it for it in items if str(it.get("title", "")).strip().lower() not in known]
+        context = f"Domain: {project.domain}. App: {project.app_url}. Screens explored by a browser:\n" + "\n".join(summary)[: ai.context_limit_chars("test_design", 120_000)]
+        if (project.settings or {}).get("agent_panel", True):
+            from .panel import run_panel
+
+            items, report = run_panel(ai, "test_design", "testable requirements and business rules", "kind (requirement | business_rule), module, feature, title, description, source_ref, confidence",
+                                      context, base, progress=lambda i, m="": progress(25 + i * 9, m))
+        else:
+            found = ai.complete_json("test_design", SYSTEM_EXPLORE, context, offline=lambda: None) or []
+            found = found if isinstance(found, list) else found.get("items", [])
+            known = {str(it.get("title", "")).strip().lower() for it in base}
+            items = base + [it for it in found if str(it.get("title", "")).strip().lower() not in known]
     else:
         items = base
     for it in items:
@@ -498,7 +497,7 @@ def run_from_exploration(db: Session, project: Project, ai: AILayer, progress=la
             it["source_ref"] = EXPLORE_REF + (ref or project.app_url)
     progress(80, "Saving requirements")
     saved = save_items(db, project, items, derived=True, origin="exploration")
-    return {"count": len(saved), "warnings": ai.warnings}
+    return {"count": len(saved), "warnings": ai.warnings, "panel": report}
 
 
 def run_from_documents(db: Session, project: Project, ai: AILayer, progress=lambda p, m="": None) -> dict:

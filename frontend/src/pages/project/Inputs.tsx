@@ -358,6 +358,7 @@ function GenerateTests({ project, reload }: TabProps) {
   const st = project.state!.inputs;
   const source = st.documents > 0 ? 'documents' : st.dev_repo ? 'code' : 'exploration';
   const [autoApprove, setAutoApprove] = useState(true);
+  const [panel, setPanel] = useState(project.settings?.agent_panel !== false);
   const [maxPages, setMaxPages] = useState(25);
   const [result, setResult] = useState<any>(null);
   const base = `/projects/${project.id}`;
@@ -379,12 +380,15 @@ function GenerateTests({ project, reload }: TabProps) {
           </Field>
         )}
         <label className="inline small">
+          <input type="checkbox" checked={panel} onChange={(e) => setPanel(e.target.checked)} /> Use the three-agent panel. A functional analyst, an adversarial tester and a user advocate each propose scenarios, then challenge each other's. Needs a connected AI (AI providers and models).
+        </label>
+        <label className="inline small">
           <input type="checkbox" checked={autoApprove} onChange={(e) => setAutoApprove(e.target.checked)} /> Create the test cases right away. The requirements are approved automatically. Untick this to review the requirements first at G1.
         </label>
       </div>
       <JobButton
         label="Generate test cases"
-        start={(c) => api.post(`${P(project.id)}/autogen`, { max_pages: maxPages, auto_approve: autoApprove, confirmed: c })}
+        start={(c) => api.post(`${P(project.id)}/autogen`, { max_pages: maxPages, auto_approve: autoApprove, panel, confirmed: c })}
         onDone={(j) => { setResult(j.result || null); reload(); }}
       />
       {result && (
@@ -395,6 +399,14 @@ function GenerateTests({ project, reload }: TabProps) {
             <div>Next: <Link to={`${base}/requirements`}>review and approve them</Link>, then generate test cases on the Test cases tab.</div>
           ) : (
             <div>Created {result.test_cases} test case(s). Next: <Link to={`${base}/test-cases`}>review the test cases</Link>.</div>
+          )}
+          {result.ai === false && panel && <div className="muted">No AI is connected, so only the built-in rule engine ran. Connect Claude, ChatGPT or Gemini to add the three-agent panel.</div>}
+          {result.requirements_panel && <div>Agent panel on requirements: {result.requirements_panel.kept} added after review, {result.requirements_panel.dropped} rejected by the other agents.</div>}
+          {result.test_cases_panel && (
+            <div>
+              Agent panel on test cases: {result.test_cases_panel.kept} added after review, {result.test_cases_panel.dropped} rejected.{' '}
+              {Object.values(result.test_cases_panel.agents || {}).map((a: any) => `${a.name}: ${a.proposed + a.added_in_review} found`).join(', ')}
+            </div>
           )}
           {(result.notes || []).map((n: string) => <div key={n} className="muted">{n}</div>)}
         </div>

@@ -730,6 +730,7 @@ def report_summary(project_id: int, db: Session = Depends(get_db)):
 
 class AutoGenIn(BaseModel):
     url: str = ""
+    panel: bool = True
     max_pages: int = Field(25, ge=1, le=60)
     auto_approve: bool = False
     confirmed: bool = False
@@ -762,9 +763,12 @@ def autogen(project_id: int, body: AutoGenIn, db: Session = Depends(get_db)):
         if not ok:
             raise HTTPException(400, why + " Add the app URL as a test environment in the section above.")
 
+    p.settings = {**(p.settings or {}), "agent_panel": body.panel}
+    db.commit()
+
     def work(db, project, ai, ctx):
         cb = progress_cb(ctx)
-        out = {"source": source}
+        out = {"source": source, "ai": not ai.is_offline("test_design")}
         if source == "exploration":
             cb(5, "Exploring the application")
             fp = script_gen.active_profile(db, project)
@@ -778,6 +782,8 @@ def autogen(project_id: int, body: AutoGenIn, db: Session = Depends(get_db)):
         fn = {"documents": requirements.run_from_documents, "code": requirements.run_from_code, "exploration": requirements.run_from_exploration}[source]
         res = fn(db, project, ai, lambda pct, m="": cb(55 + int(pct * 0.2), m))
         out["requirements"] = res["count"]
+        if res.get("panel", {}).get("used"):
+            out["requirements_panel"] = {k: res["panel"].get(k) for k in ("floor", "proposed", "kept", "dropped")}
         record(db, "requirements_generated", project.id, actor="agent", source=source, count=res["count"])
         if not body.auto_approve:
             out["stage"] = "review_requirements"
@@ -791,6 +797,8 @@ def autogen(project_id: int, body: AutoGenIn, db: Session = Depends(get_db)):
         tc = test_design.generate(db, project, ai, progress=lambda pct, m="": cb(80 + int(pct * 0.2), m))
         record(db, "test_cases_generated", project.id, actor="agent", count=tc["count"])
         out["test_cases"] = tc["count"]
+        if tc.get("panel", {}).get("used"):
+            out["test_cases_panel"] = {k: tc["panel"].get(k) for k in ("proposed", "kept", "dropped", "agents")}
         out["stage"] = "review_test_cases"
         return out
 

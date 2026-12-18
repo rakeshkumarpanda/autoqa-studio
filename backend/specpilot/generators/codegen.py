@@ -17,6 +17,8 @@ from .naming import camel, comment_safe, java_str, js_str, pascal, py_str, snake
 
 AUTOMATABLE = {"Positive", "Negative", "Boundary and edge", "Functional", "Pricing and rating", "Data integrity", "Security", "Integration and API"}
 ERROR_SELECTOR = "[role=alert], .error, .invalid-feedback, .field-error, [aria-invalid=true]"
+# Pages often keep an empty, hidden error box in the markup. Only visible errors count.
+ERROR_SELECTOR_VISIBLE = ", ".join(f"{part.strip()}:visible" for part in ERROR_SELECTOR.split(","))
 
 
 @dataclass
@@ -559,7 +561,7 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
             if err is True:
                 body.append(f"    await expect(page.locator({js_str(ERROR_SELECTOR)}).first()).toBeVisible();")
             elif err is False:
-                body.append(f"    await expect(page.locator({js_str(ERROR_SELECTOR)})).toHaveCount(0);")
+                body.append(f"    await expect(page.locator({js_str(ERROR_SELECTOR_VISIBLE)})).toHaveCount(0);")
             if _expected_text(c):
                 body.append(f"    await expect(page.locator('body')).toContainText({js_str(_expected_text(c))});")
             if c.get("test_type") == "Security":
@@ -588,7 +590,7 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
             if err is True:
                 body.append(f"    expect(page.locator({py_str(ERROR_SELECTOR)}).first).to_be_visible()")
             elif err is False:
-                body.append(f"    expect(page.locator({py_str(ERROR_SELECTOR)})).to_have_count(0)")
+                body.append(f"    expect(page.locator({py_str(ERROR_SELECTOR_VISIBLE)})).to_have_count(0)")
             if _expected_text(c):
                 body.append(f"    expect(page.locator('body')).to_contain_text({py_str(_expected_text(c))})")
             if c.get("test_type") == "Security":
@@ -619,12 +621,12 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
                 if err is True:
                     body.append(f"        assertThat(page.locator({java_str(ERROR_SELECTOR)}).first()).isVisible();")
                 elif err is False:
-                    body.append(f"        assertThat(page.locator({java_str(ERROR_SELECTOR)})).hasCount(0);")
+                    body.append(f"        assertThat(page.locator({java_str(ERROR_SELECTOR_VISIBLE)})).hasCount(0);")
             else:
                 if err is True:
                     body.append(f"        assertTrue(p.isVisible(By.cssSelector({java_str(ERROR_SELECTOR)})), \"Validation error should be shown\");")
                 elif err is False:
-                    body.append(f"        assertTrue(driver.findElements(By.cssSelector({java_str(ERROR_SELECTOR)})).isEmpty(), \"No validation error expected\");")
+                    body.append(f"        assertTrue(driver.findElements(By.cssSelector({java_str(ERROR_SELECTOR)})).stream().noneMatch(e -> e.isDisplayed()), \"No validation error expected\");")
             exp_text = _expected_text(c)
             if exp_text and tool == "playwright":
                 body.append(f"        assertThat(page.locator(\"body\")).containsText({java_str(exp_text)});")
@@ -659,7 +661,7 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
             if err is True:
                 body.append(f"    cy.get({js_str(ERROR_SELECTOR)}).should('be.visible');")
             elif err is False:
-                body.append(f"    cy.get({js_str(ERROR_SELECTOR)}).should('not.exist');")
+                body.append(f"    cy.get('body').find({js_str(ERROR_SELECTOR)}).filter(':visible').should('have.length', 0);")
             if _expected_text(c):
                 body.append(f"    cy.contains({js_str(_expected_text(c))}).should('be.visible');")
             if c.get("test_type") == "Security":
@@ -687,7 +689,7 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
             if err is True:
                 body.append(f"    assert p.is_visible((By.CSS_SELECTOR, {py_str(ERROR_SELECTOR)})), 'Validation error should be shown'")
             elif err is False:
-                body.append(f"    assert not driver.find_elements(By.CSS_SELECTOR, {py_str(ERROR_SELECTOR)}), 'No validation error expected'")
+                body.append(f"    assert not [e for e in driver.find_elements(By.CSS_SELECTOR, {py_str(ERROR_SELECTOR)}) if e.is_displayed()], 'No validation error expected'")
             if _expected_text(c):
                 body.append(f"    WebDriverWait(driver, 10).until(lambda d: {py_str(_expected_text(c))} in d.find_element(By.TAG_NAME, 'body').text)")
             blocks.append(f"def test_{snake(c['key'])}_{snake(c['title'])[:60]}(driver, base_url) -> None:\n{steps_comment(c, '    # ')}\n" + "\n".join(body))
@@ -712,7 +714,7 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
         if err is True:
             body.append(f"    assert.ok(await p.isVisible(By.css({js_str(ERROR_SELECTOR)})), 'Validation error should be shown');")
         elif err is False:
-            body.append(f"    assert.strictEqual((await driver.findElements(By.css({js_str(ERROR_SELECTOR)}))).length, 0, 'No validation error expected');")
+            body.append(f"    assert.strictEqual((await Promise.all((await driver.findElements(By.css({js_str(ERROR_SELECTOR)}))).map((e) => e.isDisplayed()))).filter(Boolean).length, 0, 'No validation error expected');")
         if _expected_text(c):
             body.append(f"    await driver.wait(async () => (await driver.findElement(By.css('body')).getText()).includes({js_str(_expected_text(c))}), 10000, {js_str('Expected to see ' + _expected_text(c))});")
         blocks.append(f"  it({js_str(c['key'] + ' ' + c['title'])}, async () => {{\n{steps_comment(c, '    // ')}\n" + "\n".join(body) + "\n  });")
