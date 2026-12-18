@@ -44,9 +44,13 @@ export default function TestCases({ project, reload }: TabProps) {
         actions={
           <>
             <JobButton label="Generate test cases" disabled={!project.state!.G1.approved} title={project.state!.G1.approved ? '' : 'Approve requirements first (G1)'} start={(c) => api.post(`${url}/generate`, { confirmed: c })} onDone={refresh} />
-            <a href={`${url}/export.xlsx`}>
-              <button>Export to Excel</button>
-            </a>
+            {cases && cases.length > 0 ? (
+              <a href={`${url}/export.xlsx`}>
+                <button>Export to Excel ({cases.length})</button>
+              </a>
+            ) : (
+              <button disabled title="There are no test cases yet. Generate them first.">Export to Excel</button>
+            )}
             <UploadButton url={`${url}/review`} label="Import reviewed Excel" accept=".xlsx" onDone={(r) => { setMsg(`Imported decisions: ${Object.entries(r).map(([k, v]) => `${k} ${v}`).join(', ')}`); refresh(); }} />
           </>
         }

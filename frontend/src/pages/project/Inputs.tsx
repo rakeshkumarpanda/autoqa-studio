@@ -357,8 +357,8 @@ function TemplateMapping({ project, reload }: TabProps) {
 function GenerateTests({ project, reload }: TabProps) {
   const st = project.state!.inputs;
   const source = st.documents > 0 ? 'documents' : st.dev_repo ? 'code' : 'exploration';
-  const [autoApprove, setAutoApprove] = useState(false);
-  const [maxPages, setMaxPages] = useState(8);
+  const [autoApprove, setAutoApprove] = useState(true);
+  const [maxPages, setMaxPages] = useState(25);
   const [result, setResult] = useState<any>(null);
   const base = `/projects/${project.id}`;
   const steps: Record<string, string> = {
@@ -375,11 +375,11 @@ function GenerateTests({ project, reload }: TabProps) {
       <div className="row" style={{ margin: '8px 0' }}>
         {source === 'exploration' && (
           <Field label="Most pages to visit">
-            <input type="number" min={1} max={50} value={maxPages} onChange={(e) => setMaxPages(Number(e.target.value) || 8)} />
+            <input type="number" min={1} max={60} value={maxPages} onChange={(e) => setMaxPages(Number(e.target.value) || 25)} />
           </Field>
         )}
         <label className="inline small">
-          <input type="checkbox" checked={autoApprove} onChange={(e) => setAutoApprove(e.target.checked)} /> Approve the requirements automatically and create test cases in one go (skips the G1 review)
+          <input type="checkbox" checked={autoApprove} onChange={(e) => setAutoApprove(e.target.checked)} /> Create the test cases right away. The requirements are approved automatically. Untick this to review the requirements first at G1.
         </label>
       </div>
       <JobButton

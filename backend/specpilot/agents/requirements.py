@@ -224,7 +224,10 @@ EXPLORE_REF = "exploration: "
 
 SYSTEM_EXPLORE = """You are a senior QA analyst. There are no requirement documents.
 You get a summary of every screen that an automated browser explored in the application: fields with their HTML rules, buttons, links and API calls.
-Infer the testable behaviour a user and a tester would expect: page purpose, mandatory fields, formats and ranges, choices, navigation, form submission, error handling and API behaviour.
+Act as a senior QA lead with 15 years of experience. List every testable requirement and business rule you can justify from the screens:
+page purpose and content, mandatory and optional fields, formats, ranges and lengths, choices, search, sorting, filtering, pagination,
+cart and checkout calculations, navigation, access control, form submission, error handling, empty states, data persistence and API behaviour.
+Aim for at least 10 items per screen when the screen supports them.
 Describe behaviour in business terms. Only state what the observed screens support. These are DERIVED, so give a confidence from 0 to 1.
 Use the page URL given for each screen as source_ref, prefixed with "exploration: ".
 Output a JSON array of objects with keys: kind (requirement | business_rule), module, feature, title, description, source_ref, confidence."""
@@ -234,66 +237,208 @@ def _page_title(page) -> str:
     return (page.name or "").replace("Page", " page").strip() or page.url
 
 
-def offline_from_exploration(pages: list) -> list[dict]:
-    """Rule-based requirements from explored screens: what each field, button and API call implies."""
+CART_WORDS = re.compile(r"(?i)\b(cart|basket|bag)\b")
+CHECKOUT_WORDS = re.compile(r"(?i)\b(checkout|place order|payment|shipping|delivery address)\b")
+AUTH_WORDS = re.compile(r"(?i)\b(log ?in|sign ?in)\b")
+REGISTER_WORDS = re.compile(r"(?i)\b(register|sign ?up|create account)\b")
+SORT_WORDS = re.compile(r"(?i)\b(sort|order by)\b")
+FILTER_WORDS = re.compile(r"(?i)\b(filter|category|categories|brand)\b")
+QTY_WORDS = re.compile(r"(?i)\b(qty|quantity)\b")
+PAGINATION_WORDS = re.compile(r"(?i)^(next|previous|prev|\d{1,3})$")
+
+
+def offline_from_exploration(pages: list, login_flow: dict | None = None) -> list[dict]:
+    """Requirements a senior QA engineer would list for each explored screen.
+
+    Every item is DERIVED from what the browser saw: fields and their HTML rules,
+    buttons, links, lists, tables, images, search, prices and API calls.
+    """
     items: list[dict] = []
+    seen_titles: set[str] = set()
     seen_api: set[str] = set()
+    seen_links: set[str] = set()
+    seen_actions: set[str] = set()
+
+    def add(module, kind, feature, title, desc, conf, ref):
+        t = title.strip()
+        if t.lower() in seen_titles:
+            return
+        seen_titles.add(t.lower())
+        items.append({"kind": kind, "module": module, "feature": feature, "title": t[:300], "description": desc, "source_ref": ref, "confidence": conf})
+
     for pg in pages:
         module = _page_title(pg)
         ref = f"{EXPLORE_REF}{pg.url}"
+        checks = pg.checks or {}
+        meta = checks.get("meta") or {}
+        text = checks.get("page_text") or ""
         els = pg.elements or []
         fields = [e for e in els if e.get("kind") in ("input", "textarea", "select") and e.get("data_type") not in ("submit", "button", "hidden")]
         actions = [e for e in els if e.get("kind") == "button" and (e.get("label") or "").strip()]
         links = [e for e in els if e.get("kind") == "link" and (e.get("label") or "").strip()]
+        a = lambda kind, feature, title, desc, conf=0.7: add(module, kind, feature, title, desc, conf, ref)  # noqa: E731
+        button_text = " ".join(b.get("label", "") for b in actions)
+        is_form = bool(meta.get("forms")) or any(f.get("required") for f in fields)
 
-        def add(kind, feature, title, desc, conf):
-            items.append({"kind": kind, "module": module, "feature": feature, "title": title, "description": desc, "source_ref": ref, "confidence": conf})
+        # Page level
+        a("requirement", "Page load", f"{module} opens and shows its controls",
+          f"The screen at {pg.url} loads without errors and shows {len(fields)} input field(s), {len(actions)} button(s) and {len(links)} link(s).", 0.85)
+        if checks.get("title"):
+            a("requirement", "Page load", f"{module} shows the browser title \"{checks['title'][:60]}\"", "The browser tab title matches the screen so users can tell tabs apart.", 0.6)
+        for h in (meta.get("headings") or [])[:6]:
+            a("requirement", "Content", f"{module} shows the heading \"{h[:60]}\"", f"The heading \"{h}\" is visible and spelled correctly.", 0.6)
+        if login_flow and (login_flow.get("user") and not AUTH_WORDS.search(module)):
+            a("business_rule", "Access control", f"{module} needs a signed-in user",
+              "Opening this screen without signing in sends the user to the sign-in page. After signing in the user returns to this screen.", 0.6)
+        if meta.get("images"):
+            a("requirement", "Content", f"All {meta['images']} image(s) on {module} load",
+              "No image is broken. Each image keeps its proportions on desktop and mobile widths.", 0.65)
+            a("business_rule", "Accessibility", f"Images on {module} have alternative text",
+              f"Each meaningful image has alt text for screen readers. {meta.get('images_no_alt', 0)} image(s) had none during exploration.", 0.6)
 
-        add("requirement", "Page load", f"{module} opens and shows its controls",
-            f"The screen at {pg.url} loads without errors and shows {len(fields)} input field(s) and {len(actions)} action button(s).", 0.8)
+        # Lists, catalog, prices
+        for rep in (meta.get("repeated") or [])[:2]:
+            a("requirement", "Listing", f"{module} lists {rep['count']} {rep['cls']} item(s) with complete details",
+              "Each item in the list shows its name, image and key details such as price or status. No item is cut off or duplicated.", 0.65)
+        if meta.get("prices"):
+            a("business_rule", "Pricing", f"Prices on {module} use one currency format",
+              f"All {meta['prices']} price(s) show the same currency symbol, thousand separators and two decimals where used.", 0.6)
+        if meta.get("has_search"):
+            a("requirement", "Search", f"Search on {module} returns matching results",
+              "Searching for a known item shows only matching items. Search is not case sensitive and ignores leading and trailing spaces.", 0.7)
+            a("business_rule", "Search", f"Search on {module} handles no results and empty input",
+              "A term with no match shows a clear no-results message. An empty search shows all items or a hint, never an error.", 0.65)
+        if SORT_WORDS.search(text) or any(SORT_WORDS.search(f.get("label", "")) for f in fields):
+            a("requirement", "Sorting", f"Sorting on {module} orders the list correctly",
+              "Each sort option (for example price low to high, high to low, name A to Z) reorders the items correctly and keeps the choice after a refresh.", 0.6)
+        if FILTER_WORDS.search(text):
+            a("requirement", "Filtering", f"Filters on {module} narrow the list",
+              "Choosing a filter shows only matching items. Clearing it brings all items back. Combined filters apply together.", 0.55)
+        if any(PAGINATION_WORDS.match((l.get("label") or "").strip()) for l in links + actions):
+            a("requirement", "Pagination", f"Pagination on {module} moves between pages",
+              "Next and previous move one page. The first page has no previous and the last page has no next. Items are not repeated across pages.", 0.6)
+        for headers in (meta.get("tables") or [])[:2]:
+            if headers:
+                a("requirement", "Table", f"Table on {module} shows the columns {', '.join(headers[:6])}",
+                  "Column headers are shown in this order and every row has a value for each column.", 0.6)
+
+        # Shopping flows
+        if re.search(r"(?i)add to (cart|basket|bag)", button_text):
+            a("requirement", "Cart", f"Add to cart from {module} updates the cart",
+              "Adding an item increases the cart count by one and the cart shows the item with its price and quantity 1.", 0.7)
+            a("business_rule", "Cart", "Adding the same item twice increases its quantity",
+              "Adding an item already in the cart raises its quantity instead of adding a second line.", 0.55)
+        if CART_WORDS.search(module) or (CART_WORDS.search(text) and meta.get("tables")):
+            a("business_rule", "Cart", "Cart total equals the sum of line totals",
+              "Each line total equals unit price times quantity. The cart total equals the sum of line totals plus any shown tax or shipping.", 0.65)
+            a("requirement", "Cart", "An empty cart shows an empty state",
+              "With no items the cart shows an empty message and a way back to shopping, and checkout is not possible.", 0.55)
+        if re.search(r"(?i)\bremove\b", button_text) and CART_WORDS.search(text):
+            a("requirement", "Cart", "Removing an item updates the cart",
+              "Removing an item takes it out of the cart, lowers the count and recalculates the total.", 0.65)
+        if QTY_WORDS.search(text):
+            a("business_rule", "Cart", "Quantity accepts only positive whole numbers",
+              "Quantity below 1, decimals and text are rejected. Changing the quantity updates the line total at once.", 0.6)
+        if CHECKOUT_WORDS.search(text):
+            a("requirement", "Checkout", "Checkout needs the mandatory details before placing an order",
+              "Checkout does not continue until the required address and contact details are valid. The order summary matches the cart.", 0.55)
+        if REGISTER_WORDS.search(text) and fields:
+            a("business_rule", "Registration", f"Registration on {module} rejects an existing email",
+              "Registering with an email that already has an account shows a clear message and does not create a second account.", 0.55)
+
+        # Fields
         for f in fields:
             label = (f.get("label") or f.get("name") or "field").strip()[:80]
             if f.get("sensitive"):
-                add("business_rule", label, f"{label} hides what the user types", f"The {label} field masks its value on screen.", 0.7)
+                a("business_rule", label, f"{label} hides what the user types", f"The {label} field masks its value and the value is never shown in the address bar or page source.", 0.7)
                 continue
-            if f.get("required"):
-                add("business_rule", label, f"{label} is mandatory", f"The form cannot be submitted while {label} is empty. A clear message is shown.", 0.8)
             dt = f.get("data_type", "")
+            if f.get("required"):
+                a("business_rule", label, f"{label} is mandatory", f"The form cannot be submitted while {label} is empty. A clear message points to the field.", 0.85)
+            elif is_form and f.get("kind") != "select" and dt not in ("search", "checkbox", "radio"):
+                a("business_rule", label, f"{label} is optional", f"The form can be submitted with {label} left empty.", 0.5)
             if dt in ("email", "url", "tel", "number", "date"):
-                add("business_rule", label, f"{label} accepts only a valid {dt}", f"An invalid {dt} in {label} is rejected with a message.", 0.7)
+                a("business_rule", label, f"{label} accepts only a valid {dt}", f"An invalid {dt} in {label} is rejected with a message. A valid {dt} is accepted.", 0.75)
             if f.get("min") or f.get("max"):
-                add("business_rule", label, f"{label} must be between {f.get('min') or 'no minimum'} and {f.get('max') or 'no maximum'}",
-                    f"Values below the minimum or above the maximum are rejected. The boundary values themselves are accepted.", 0.75)
+                a("business_rule", label, f"{label} must be between {f.get('min') or 'no minimum'} and {f.get('max') or 'no maximum'}",
+                  "Values just below the minimum and just above the maximum are rejected. The boundary values themselves are accepted.", 0.8)
             if f.get("maxlength"):
-                add("business_rule", label, f"{label} allows at most {f['maxlength']} characters", f"Typing more than {f['maxlength']} characters in {label} is not possible or is rejected.", 0.75)
+                a("business_rule", label, f"{label} allows at most {f['maxlength']} characters", f"More than {f['maxlength']} characters cannot be entered or are rejected.", 0.75)
+            if f.get("minlength"):
+                a("business_rule", label, f"{label} needs at least {f['minlength']} characters", f"Fewer than {f['minlength']} characters are rejected with a message.", 0.75)
             if f.get("pattern"):
-                add("business_rule", label, f"{label} must match the expected format", f"Input that does not match the pattern {f['pattern']} is rejected.", 0.7)
+                a("business_rule", label, f"{label} must match the expected format", f"Input that does not match the pattern {f['pattern']} is rejected.", 0.7)
+            if f.get("kind") in ("input", "textarea") and dt in ("text", "search", "textarea", ""):
+                a("business_rule", label, f"{label} handles spaces and special characters safely",
+                  "Leading and trailing spaces are trimmed. Quotes, angle brackets and emoji are stored and shown exactly as typed, never run as code.", 0.55)
             opts = [o for o in (f.get("options") or []) if str(o).strip()]
             if f.get("kind") == "select" and opts:
-                shown = ", ".join(str(o) for o in opts[:12])
-                add("business_rule", label, f"{label} offers the listed choices", f"The {label} list offers: {shown}. Each choice can be selected.", 0.7)
-        if fields and actions:
-            main = next((a for a in actions if not a.get("irreversible")), actions[0])
-            add("requirement", "Form submission", f"{module} form submits with valid data",
-                f"Filling every field with valid data and clicking {main.get('label')} completes the action and shows a result or confirmation.", 0.7)
-            add("requirement", "Error handling", f"{module} form shows errors for invalid data",
-                "Submitting with missing or invalid values does not complete the action and shows which field to fix.", 0.65)
-        for a in actions:
-            if a.get("irreversible"):
-                add("business_rule", "Safety", f"{a.get('label')} asks before an irreversible action",
-                    f"Clicking {a.get('label')} asks the user to confirm, because the action cannot be undone.", 0.5)
-        if links:
-            add("requirement", "Navigation", f"Links on {module} open the right screens",
-                "Each link opens its target screen: " + ", ".join(l.get("label", "")[:40] for l in links[:10]) + ".", 0.6)
+                a("business_rule", label, f"{label} offers the listed choices", f"The {label} list offers: {', '.join(str(o) for o in opts[:15])}. Each choice can be selected.", 0.75)
+            if dt in ("checkbox", "radio"):
+                a("business_rule", label, f"{label} can be switched on and off", f"Selecting {label} changes the related behaviour and the choice is kept on submit.", 0.5)
+
+        # Actions and navigation
+        if is_form and actions:
+            main = next((b for b in actions if not b.get("irreversible")), actions[0])
+            a("requirement", "Form submission", f"{module} form submits with valid data",
+              f"Filling every field with valid data and clicking {main.get('label')} completes the action and shows a result or confirmation.", 0.75)
+            a("requirement", "Error handling", f"{module} form shows errors for invalid data",
+              "Submitting with missing or invalid values does not complete the action, keeps the entered values and shows which field to fix.", 0.7)
+            a("business_rule", "Error handling", f"{module} form blocks double submission",
+              f"Clicking {main.get('label')} twice quickly does not create two records or two orders.", 0.5)
+        for b in actions[:20]:
+            lbl = b.get("label", "").strip()[:60]
+            if lbl.lower() in seen_actions:
+                continue
+            seen_actions.add(lbl.lower())
+            if b.get("irreversible"):
+                a("business_rule", "Safety", f"{lbl} asks before an irreversible action", f"Clicking {lbl} asks the user to confirm, because the action cannot be undone.", 0.55)
+            elif not (is_form and b is actions[0]):
+                a("requirement", "Actions", f"{lbl} does its job", f"Clicking {lbl} performs its action and gives visible feedback such as a new screen, a message or an updated count.", 0.55)
+        for l in links[:20]:
+            lbl = l.get("label", "").strip()[:60]
+            key = re.sub(r"\s*\(\d+\)$", "", lbl).lower()
+            if lbl and not PAGINATION_WORDS.match(lbl) and key not in seen_links:
+                seen_links.add(key)
+                a("requirement", "Navigation", f"Link \"{lbl}\" opens the right screen", f"Clicking {lbl} opens its target screen without errors. The browser back button returns here.", 0.55)
+
+        # API
         for call in pg.network or []:
             path = re.sub(r"^https?://[^/]+", "", call.get("url", "")) or "/"
+            path = re.sub(r"/\d+(?=/|$)", "/{id}", path)
             key = f"{call.get('method', 'GET')} {path}"
             if key in seen_api:
                 continue
             seen_api.add(key)
             fields_in = ", ".join(list((call.get("request_fields") or {}).keys())[:10])
-            add("requirement", "API", f"API {key} responds successfully",
-                f"The {key} call made by {module} returns a success status" + (f" and accepts the fields {fields_in}." if fields_in else "."), 0.6)
+            add(module, "requirement", "API", f"API {key} responds successfully",
+                f"The {key} call made by {module} returns a success status" + (f" and accepts the fields {fields_in}." if fields_in else "."), 0.6, ref)
+            if call.get("method", "GET") in ("POST", "PUT", "PATCH"):
+                add(module, "business_rule", "API", f"API {key} rejects invalid input",
+                    "A request with missing or wrongly typed fields returns a 4xx status with an error message and changes no data.", 0.55, ref)
+            add(module, "business_rule", "API", f"API {key} needs authentication",
+                "The call without a valid session or token returns 401 or 403 and no data.", 0.5, ref)
+
+    # Whole application
+    if pages:
+        home = _page_title(pages[0])
+        ref = f"{EXPLORE_REF}{pages[0].url}"
+        if login_flow and login_flow.get("user"):
+            add("Sign in", "requirement", "Authentication", "Sign in works with valid credentials",
+                "A valid username and password open the application. The user stays signed in while moving between screens.", 0.85, ref)
+            add("Sign in", "business_rule", "Authentication", "Sign in rejects wrong credentials",
+                "A wrong password or unknown user shows a message that does not say which of the two was wrong. The user stays on the sign-in screen.", 0.8, ref)
+            add("Sign in", "business_rule", "Authentication", "Sign in fields are mandatory",
+                "Submitting with an empty username or password shows a message and does not sign in.", 0.8, ref)
+            add("Sign in", "requirement", "Authentication", "Sign out ends the session",
+                "After signing out, the browser back button and saved links do not show signed-in screens.", 0.7, ref)
+        if len(pages) > 1:
+            add(home, "requirement", "Navigation", "Main navigation reaches every explored screen",
+                "From the first screen a user can reach each of these screens through menus or links: " + ", ".join(_page_title(p) for p in pages[:15]) + ".", 0.65, ref)
+        add(home, "requirement", "Navigation", "Refreshing any screen keeps the user on that screen",
+            "Pressing refresh or opening the screen address directly shows the same screen, not an error page.", 0.55, ref)
+        add(home, "requirement", "Navigation", "An unknown address shows a friendly not-found page",
+            "Opening an address that does not exist shows a not-found message with a way back.", 0.5, ref)
     return items
 
 
@@ -311,7 +456,9 @@ def run_from_exploration(db: Session, project: Project, ai: AILayer, progress=la
             els = [{k: e.get(k) for k in ("label", "kind", "data_type", "required", "min", "max", "maxlength", "pattern", "options", "irreversible") if e.get(k)}
                    for e in (pg.elements or []) if not e.get("sensitive")]
             calls = [{"method": c.get("method"), "url": c.get("url"), "fields": list((c.get("request_fields") or {}).keys())} for c in (pg.network or [])]
-            summary.append(json.dumps({"page": _page_title(pg), "url": pg.url, "elements": els, "api_calls": calls})[:12000])
+            meta = (pg.checks or {}).get("meta") or {}
+            summary.append(json.dumps({"page": _page_title(pg), "url": pg.url, "title": (pg.checks or {}).get("title", ""), "page_text": ((pg.checks or {}).get("page_text") or "")[:800],
+                                       "layout": meta, "elements": els, "api_calls": calls})[:14000])
         found: list[dict] = []
         for chunk in chunk_text("\n".join(summary), ai.context_limit_chars("test_design", 120_000)):
             result = ai.complete_json("test_design", SYSTEM_EXPLORE, f"Domain: {project.domain}. App: {project.app_url}\n\n{chunk}", offline=lambda: None)
@@ -320,8 +467,13 @@ def run_from_exploration(db: Session, project: Project, ai: AILayer, progress=la
                 break
             found.extend(result if isinstance(result, list) else result.get("items", []))
         items = found or None
-    if items is None:
-        items = offline_from_exploration(pages)
+    # The rule set is the floor. AI findings are added on top, never instead.
+    base = offline_from_exploration(pages, (project.settings or {}).get("login_flow"))
+    if items:
+        known = {str(it.get("title", "")).strip().lower() for it in base}
+        items = base + [it for it in items if str(it.get("title", "")).strip().lower() not in known]
+    else:
+        items = base
     for it in items:
         ref = str(it.get("source_ref", ""))
         if not ref.startswith(EXPLORE_REF):

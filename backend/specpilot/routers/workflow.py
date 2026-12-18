@@ -244,6 +244,8 @@ def bulk_cases(project_id: int, body: BulkDecision, db: Session = Depends(get_db
 def export_cases(project_id: int, db: Session = Depends(get_db)):
     p = project_or_404(db, project_id)
     cases = [to_dict(c) for c in db.scalars(select(TestCase).where(TestCase.project_id == project_id).order_by(TestCase.key))]
+    if not cases:
+        raise HTTPException(409, "There are no test cases yet. Generate them on the Inputs tab or the Test cases tab first.")
     tm = p.template_mapping or {}
     template = Path(tm["file"]) if tm.get("file") else None
     data = excel.export_test_cases(cases, template, tm.get("mapping"))
@@ -431,7 +433,7 @@ def confirm_framework(project_id: int, db: Session = Depends(get_db)):
 
 class ExploreIn(BaseModel):
     url: str = ""
-    max_pages: int = Field(8, ge=1, le=50)
+    max_pages: int = Field(25, ge=1, le=60)
     fill_forms: bool = True
     submit_forms: bool = False
     confirmed: bool = False
@@ -728,7 +730,7 @@ def report_summary(project_id: int, db: Session = Depends(get_db)):
 
 class AutoGenIn(BaseModel):
     url: str = ""
-    max_pages: int = Field(8, ge=1, le=50)
+    max_pages: int = Field(25, ge=1, le=60)
     auto_approve: bool = False
     confirmed: bool = False
 

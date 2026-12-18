@@ -113,3 +113,4 @@ img.shot { max-width: 100%; border: 1px solid var(--line); border-radius: 6px; }
 .plan-card .field { flex: 1; min-width: 110px; }
 .row.between { justify-content: space-between; }
 .ok-text { color: var(--green); }
+.help-list { margin: 8px 0 0; padding-left: 20px; line-height: 1.6; }

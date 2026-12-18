@@ -37,6 +37,7 @@ from ..generators.naming import camel, words
 from ..models import Environment, PageObject, Project, TestAccountRef
 from ..security import mask, read_secret
 
+UNSAFE_LINK = re.compile(r"(?i)\b(delete|remove|destroy|unsubscribe|deactivate|close account|log ?out|sign ?out)\b")
 IRREVERSIBLE = re.compile(r"(?i)\b(pay|payment|purchase|buy|checkout|place order|confirm order|delete|remove|destroy|cancel (?:policy|order|account|subscription)|transfer|send|email|unsubscribe|close account|deactivate|log ?out|sign ?out|submit claim|bind|issue policy)\b")
 PROD_HINT = re.compile(r"(?i)(^|\.)(prod|production|live|www)\.")
 
@@ -45,11 +46,12 @@ EXTRACT_JS = r"""
   const vis = (el) => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
   const labelFor = (el) => {
     if (el.id) { const l = document.querySelector('label[for="' + CSS.escape(el.id) + '"]'); if (l) return l.innerText.trim(); }
-    const p = el.closest('label'); if (p) return p.innerText.trim();
+    const p = el.closest('label');
+    if (p) { const c = p.cloneNode(true); c.querySelectorAll('input, select, textarea, option').forEach(n => n.remove()); const t = c.innerText !== undefined ? c.textContent : ''; return (t || '').replace(/\s+/g, ' ').trim(); }
     return el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || '';
   };
   const out = [];
-  const nodes = document.querySelectorAll('input, select, textarea, button, a[href], [role=button], [role=link], [role=checkbox], [role=combobox], [role=tab]');
+  const nodes = document.querySelectorAll('input, select, textarea, button, a[href], [role=button], [role=link], [role=checkbox], [role=combobox], [role=tab], [role=menuitem], [onclick]');
   nodes.forEach((el, i) => {
     if (!vis(el)) return;
     const tag = el.tagName.toLowerCase();
@@ -62,7 +64,7 @@ EXTRACT_JS = r"""
       testid: el.getAttribute('data-testid') || el.getAttribute('data-test') || el.getAttribute('data-qa') || el.getAttribute('data-cy') || '',
       testattr: el.hasAttribute('data-testid') ? 'data-testid' : el.hasAttribute('data-test') ? 'data-test' : el.hasAttribute('data-qa') ? 'data-qa' : el.hasAttribute('data-cy') ? 'data-cy' : '',
       label: labelFor(el).slice(0, 80),
-      text: (el.innerText || el.value || '').trim().slice(0, 80),
+      text: ((tag === 'input' && !['submit', 'button', 'reset'].includes(type)) || tag === 'select' || tag === 'textarea' ? '' : (el.innerText || el.value || '')).trim().slice(0, 80),
       href: el.getAttribute('href') || '',
       required: el.required || el.getAttribute('aria-required') === 'true',
       pattern: el.getAttribute('pattern') || '', min: el.getAttribute('min') || '', max: el.getAttribute('max') || '',
@@ -75,7 +77,26 @@ EXTRACT_JS = r"""
   return { title: document.title, elements: out, hasPassword: !!document.querySelector('input[type=password]'),
     hasOtp: !!document.querySelector('input[autocomplete=one-time-code], input[name*=otp i], input[id*=otp i], input[name*=verification i]'),
     hasCaptcha: !!document.querySelector('iframe[src*=recaptcha], iframe[src*=hcaptcha], .g-recaptcha, .h-captcha, [class*=captcha i]'),
-    text: document.body ? document.body.innerText.slice(0, 3000) : '' };
+    text: document.body ? document.body.innerText.slice(0, 3000) : '',
+    meta: (() => {
+      const txt = (q) => Array.from(document.querySelectorAll(q)).filter(vis).map(e => e.innerText.trim()).filter(Boolean);
+      const imgs = Array.from(document.images).filter(vis);
+      const tables = Array.from(document.querySelectorAll('table')).filter(vis).map(t => Array.from(t.querySelectorAll('th')).map(h => h.innerText.trim()).filter(Boolean).slice(0, 12));
+      // Repeated cards such as products or list items: same class used 3 or more times.
+      const counts = {};
+      document.querySelectorAll('[class]').forEach(e => { if (!vis(e) || typeof e.className !== 'string') return; const c = e.className.trim().split(/\s+/)[0]; if (c && /card|product|item|tile|row|result|post|listing/i.test(c)) counts[c] = (counts[c] || 0) + 1; });
+      const repeated = Object.entries(counts).filter(([, n]) => n >= 3).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([c, n]) => ({ cls: c, count: n }));
+      const prices = (document.body ? document.body.innerText : '').match(/(?:[$\u20ac\u00a3\u20b9]|Rs\.?|INR|USD)\s?\d[\d,]*(?:\.\d+)?/g) || [];
+      return {
+        headings: txt('h1, h2, h3').slice(0, 15).map(t => t.slice(0, 80)),
+        images: imgs.length, images_no_alt: imgs.filter(i => !(i.getAttribute('alt') || '').trim()).length,
+        tables, repeated, prices: prices.length,
+        has_search: !!document.querySelector('input[type=search], input[name*=search i], input[placeholder*=search i], [role=search]'),
+        has_nav: !!document.querySelector('nav, [role=navigation], header a'),
+        forms: document.querySelectorAll('form').length,
+        alerts: txt('[role=alert], .alert, .toast, .error, .success').slice(0, 5),
+      };
+    })() };
 }
 """
 
@@ -163,9 +184,11 @@ def kind_of(el: dict) -> str:
         return "button"
     if el["tag"] == "a" or el.get("role") == "link":
         return "link"
-    if el["tag"] == "button" or el.get("role") == "button":
+    if el["tag"] == "button" or el.get("role") in ("button", "menuitem", "tab"):
         return "button"
-    return el["tag"] if el["tag"] in ("input", "select", "textarea") else "input"
+    if el.get("role") in ("checkbox", "combobox"):
+        return "input"
+    return el["tag"] if el["tag"] in ("input", "select", "textarea") else "button"
 
 
 def candidate_locators(el: dict) -> list[dict]:
@@ -385,9 +408,35 @@ class Explorer:
             queue = [start_url]
             seen: set[str] = set()
             origin = urlparse(start_url).netloc
+            start_path = urlparse(start_url).path
+            scope = start_path if start_path.endswith("/") else start_path.rsplit("/", 1)[0] + "/"
+            templates: dict[str, int] = {}
+            signatures: set[str] = set()
+
+            def page_key(u: str) -> str:
+                base, _, frag = u.partition("#")
+                # Keep hash routes such as #/cart, drop plain anchors such as #top.
+                return base.rstrip("/") + ("#" + frag if frag.startswith(("/", "!")) else "")
+
+            def enqueue(nxt: str) -> None:
+                pu = urlparse(nxt)
+                if pu.netloc != origin or not nxt.startswith("http") or re.search(r"\.(pdf|zip|png|jpe?g|gif|svg|docx?|xlsx?|csv)$", pu.path, re.I):
+                    return
+                if not (pu.path + "/").startswith(scope) and not pu.path.startswith(scope):
+                    return
+                if re.search(r"(?i)log-?out|sign-?out", nxt):
+                    return
+                k = page_key(nxt)
+                if k in seen or k in (page_key(q) for q in queue):
+                    return
+                tpl = re.sub(r"\d+", "{n}", k)
+                if templates.get(tpl, 0) >= 2:
+                    return  # same screen with another id, two samples are enough
+                templates[tpl] = templates.get(tpl, 0) + 1
+                queue.append(nxt)
             while queue and len(pages_out) < self.max_pages:
                 url = queue.pop(0)
-                key = url.split("#")[0].rstrip("/")
+                key = page_key(url)
                 if key in seen:
                     continue
                 seen.add(key)
@@ -416,13 +465,16 @@ class Explorer:
                             seen.discard(key)
                             queue.insert(0, url)
                             continue
+                sig = "|".join(sorted(f"{e['tag']}:{e.get('label') or e.get('text') or e.get('name')}" for e in info["elements"])) + "|" + (info.get("title") or "") + "|" + "|".join((info.get("meta") or {}).get("headings") or [])
+                if sig in signatures:
+                    continue
+                signatures.add(sig)
                 page_entry = self._capture_page(page, info, env)
                 pages_out.append(page_entry)
                 for el in info["elements"]:
-                    if el["tag"] == "a" and el.get("href") and not IRREVERSIBLE.search(el.get("text", "") + " " + el["href"]):
-                        nxt = urljoin(page.url, el["href"])
-                        if urlparse(nxt).netloc == origin and not re.search(r"\.(pdf|zip|png|jpe?g|docx?|xlsx?)$", nxt, re.I) and nxt.startswith("http"):
-                            queue.append(nxt)
+                    if el["tag"] == "a" and el.get("href") and not el["href"].startswith(("javascript:", "mailto:", "tel:")) and not UNSAFE_LINK.search(el.get("text", "") + " " + el["href"]):
+                        enqueue(urljoin(page.url, el["href"]))
+                self._discover_by_click(page, info, enqueue)
             if acct is None and pages_out and self.login_attempts:
                 pass
             context.close()
@@ -435,6 +487,42 @@ class Explorer:
             self.project.settings = settings
         record(self.db, "exploration_finished", self.project.id, actor="agent", pages=len(saved), created_data=len(self.created_data))
         return {"pages": len(saved), "network_calls": len(self.network), "login_flow": bool(self.login_flow), "notes": self.notes, "created_data": self.created_data, "warnings": self.ai.warnings}
+
+    def _discover_by_click(self, page, info: dict, enqueue) -> None:
+        """Single-page apps route with buttons and menus. Click safe ones and keep any new screen URL."""
+        here = page.url
+        tried = 0
+        for el in info["elements"]:
+            if tried >= 15:
+                break
+            if el["tag"] == "a" and el.get("href") and not el["href"].startswith(("#", "javascript:")):
+                continue
+            if el["tag"] in ("input", "select", "textarea") or el.get("type") in ("submit", "reset"):
+                continue
+            label = (el.get("text") or el.get("label") or "").strip()
+            if not label or IRREVERSIBLE.search(label) or re.search(r"(?i)log-?out|sign-?out|delete|remove|clear", label):
+                continue
+            cands = candidate_locators(el)
+            if not cands:
+                continue
+            tried += 1
+            try:
+                page.locator(to_playwright_selector(cands[0])).first.click(timeout=3000)
+                page.wait_for_load_state("networkidle", timeout=5000)
+            except Exception:  # noqa: BLE001
+                continue
+            if page.url != here:
+                enqueue(page.url)
+                try:
+                    page.goto(here, wait_until="domcontentloaded", timeout=20000)
+                    page.wait_for_load_state("networkidle", timeout=8000)
+                except Exception:  # noqa: BLE001
+                    return
+            else:
+                try:
+                    page.keyboard.press("Escape")
+                except Exception:  # noqa: BLE001
+                    pass
 
     def _capture_page(self, page, info: dict, env: Environment) -> dict:
         elements = []
@@ -454,7 +542,7 @@ class Explorer:
             item = {
                 "name": _element_name(el), "label": el.get("label") or el.get("text", ""), "kind": kind_of(el), "data_type": data_type(el),
                 "required": bool(el.get("required")), "pattern": el.get("pattern", ""), "min": el.get("min", ""), "max": el.get("max", ""),
-                "maxlength": el.get("maxlength", ""), "options": el.get("options", []), "locator": loc,
+                "maxlength": el.get("maxlength", ""), "minlength": el.get("minlength", ""), "options": el.get("options", []), "locator": loc,
                 "sensitive": el.get("type") == "password" or el.get("autocomplete") == "one-time-code",
                 "irreversible": bool(IRREVERSIBLE.search(el.get("text", "") + " " + el.get("label", ""))),
             }
@@ -504,7 +592,7 @@ class Explorer:
         except Exception:  # noqa: BLE001
             shot = None
         title = info.get("title") or urlparse(page.url).path.strip("/").split("/")[-1] or "Home"
-        return {"name": title, "url": page.url, "elements": elements, "network": calls[:50], "screenshot": str(shot) if shot else "", "page_text": mask(info.get("text", ""))[:1500]}
+        return {"name": title, "url": page.url, "elements": elements, "network": calls[:50], "screenshot": str(shot) if shot else "", "page_text": mask(info.get("text", ""))[:1500], "meta": info.get("meta") or {}, "title": info.get("title", "")}
 
     def _save(self, pages: list[dict], profile: dict) -> list[PageObject]:
         prof = profile or {"tool": "playwright", "language": "typescript", "runner": "playwright-test", "build_tool": "npm"}
@@ -536,7 +624,7 @@ class Explorer:
             existing = self.db.scalar(select(PageObject).where(PageObject.project_id == self.project.id, PageObject.url == p["url"]))
             po = existing or PageObject(project_id=self.project.id, name=p["name"], url=p["url"])
             po.name, po.elements, po.network, po.path, po.code = p["name"], p["elements"], p["network"], gen.path, gen.code
-            po.checks = {"total": len(p["elements"]), "unique": unique_count, "screenshot": p.get("screenshot", ""), "page_text": p.get("page_text", "")}
+            po.checks = {"total": len(p["elements"]), "unique": unique_count, "screenshot": p.get("screenshot", ""), "page_text": p.get("page_text", ""), "meta": p.get("meta", {}), "title": p.get("title", "")}
             self.db.add(po)
             saved.append(po)
         self.db.flush()

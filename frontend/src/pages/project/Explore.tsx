@@ -5,7 +5,7 @@ import type { TabProps } from '../Project';
 
 export default function Explore({ project, reload }: TabProps) {
   const { data: pages, reload: reloadPages } = useData<any[]>(`${P(project.id)}/pages`);
-  const [f, setF] = useState({ url: project.app_url, max_pages: 8, fill_forms: true, submit_forms: false });
+  const [f, setF] = useState({ url: project.app_url, max_pages: 25, fill_forms: true, submit_forms: false });
   const [open, setOpen] = useState<number | null>(null);
   const [notes, setNotes] = useState<string[]>([]);
   const refresh = () => {
@@ -24,7 +24,7 @@ export default function Explore({ project, reload }: TabProps) {
             <input value={f.url} onChange={(e) => setF({ ...f, url: e.target.value })} />
           </Field>
           <Field label="Most pages to visit">
-            <input type="number" min={1} max={50} value={f.max_pages} onChange={(e) => setF({ ...f, max_pages: Math.min(50, Math.max(1, Number(e.target.value) || 1)) })} />
+            <input type="number" min={1} max={60} value={f.max_pages} onChange={(e) => setF({ ...f, max_pages: Math.min(60, Math.max(1, Number(e.target.value) || 1)) })} />
           </Field>
           <div>
             <label className="inline small">
