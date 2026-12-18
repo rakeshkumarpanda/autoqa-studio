@@ -26,7 +26,14 @@ def _chromium_options(options):
         options.add_argument("--headless=new")
     for arg in (f"--window-size={WIDTH},{HEIGHT}", "--disable-gpu", "--no-sandbox", "--disable-dev-shm-usage", "--disable-search-engine-choice-screen"):
         options.add_argument(arg)
-    options.add_experimental_option("prefs", {"download.default_directory": DOWNLOADS, "download.prompt_for_download": False})
+    # The password manager is off: after a sign-in its save or breach bubble can take the mouse, so clicks do nothing.
+    options.add_experimental_option("prefs", {
+        "download.default_directory": DOWNLOADS,
+        "download.prompt_for_download": False,
+        "credentials_enable_service": False,
+        "profile.password_manager_enabled": False,
+        "profile.password_manager_leak_detection": False,
+    })
     if os.getenv("BROWSER_EXECUTABLE_PATH"):
         options.binary_location = os.environ["BROWSER_EXECUTABLE_PATH"]
     return options

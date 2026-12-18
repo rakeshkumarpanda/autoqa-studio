@@ -17,12 +17,14 @@ const SUPPORTED_BROWSERS = ['chrome', 'edge', 'firefox', 'safari'];
 
 const DOWNLOADS = path.resolve('downloads');
 const WINDOW = { width: 1440, height: 900 };
+// The password manager is off: after a sign-in its save or breach bubble can take the mouse, so clicks do nothing.
+const NO_PASSWORD_MANAGER = { credentials_enable_service: false, 'profile.password_manager_enabled': false, 'profile.password_manager_leak_detection': false };
 
 function chromeOptions() {
   const options = new chrome.Options();
   if (config.headless) options.addArguments('--headless=new');
   options.addArguments(`--window-size=${WINDOW.width},${WINDOW.height}`, '--disable-gpu', '--no-sandbox', '--disable-dev-shm-usage', '--disable-search-engine-choice-screen');
-  options.setUserPreferences({ 'download.default_directory': DOWNLOADS, 'download.prompt_for_download': false });
+  options.setUserPreferences({ 'download.default_directory': DOWNLOADS, 'download.prompt_for_download': false, ...NO_PASSWORD_MANAGER });
   if (process.env.BROWSER_EXECUTABLE_PATH) options.setChromeBinaryPath(process.env.BROWSER_EXECUTABLE_PATH);
   return options;
 }
@@ -31,7 +33,7 @@ function edgeOptions() {
   const options = new edge.Options();
   if (config.headless) options.addArguments('--headless=new');
   options.addArguments(`--window-size=${WINDOW.width},${WINDOW.height}`);
-  options.setUserPreferences({ 'download.default_directory': DOWNLOADS });
+  options.setUserPreferences({ 'download.default_directory': DOWNLOADS, ...NO_PASSWORD_MANAGER });
   return options;
 }
 

@@ -424,7 +424,8 @@ ${actions}
             if _fillable(f):
                 if f.get("kind") == "select":
                     elem = f"find({f['ident']})" if standard(profile) and not profile.get("page_factory") else acc(f)
-                    actions.append(f"    public void select{pascal(f['ident'])}(String value) {{\n        new org.openqa.selenium.support.ui.Select({elem}).selectByVisibleText(value);\n    }}")
+                    body = f"choose({f['ident']}, value);" if standard(profile) and not profile.get("page_factory") else f"new org.openqa.selenium.support.ui.Select({elem}).selectByVisibleText(value);"
+                    actions.append(f"    public void select{pascal(f['ident'])}(String value) {{\n        {body}\n    }}")
                 else:
                     actions.append(f"    public void fill{pascal(f['ident'])}(String value) {{\n        type({acc(f)}, value);\n    }}")
             elif f.get("kind") in ("button", "link") or f.get("data_type") in ("checkbox", "radio"):
@@ -460,7 +461,8 @@ ${actions}
         for f in fields:
             if _fillable(f):
                 if f.get("kind") == "select":
-                    actions.append(f"    def select_{f['snake']}(self, value: str) -> None:\n        Select(self.find(self.{f['snake'].upper()})).select_by_visible_text(value)")
+                    body = f"self.choose(self.{f['snake'].upper()}, value)" if standard(profile) else f"Select(self.find(self.{f['snake'].upper()})).select_by_visible_text(value)"
+                    actions.append(f"    def select_{f['snake']}(self, value: str) -> None:\n        {body}")
                 else:
                     actions.append(f"    def fill_{f['snake']}(self, value: str) -> None:\n        self.type(self.{f['snake'].upper()}, value)")
             elif f.get("kind") in ("button", "link") or f.get("data_type") in ("checkbox", "radio"):
@@ -489,7 +491,7 @@ ${actions}
     actions = []
     for f in fields:
         if _fillable(f) and f.get("kind") == "select" and standard(profile):
-            actions.append(f"  async fill{pascal(f['ident'])}(value{': string' if ts else ''}) {{\n    await this.ui.selectByText({cls}.{f['ident']}, value);\n  }}")
+            actions.append(f"  async fill{pascal(f['ident'])}(value{': string' if ts else ''}) {{\n    await this.choose({cls}.{f['ident']}, value);\n  }}")
         elif _fillable(f):
             actions.append(f"  async fill{pascal(f['ident'])}(value{': string' if ts else ''}) {{\n    await this.type({cls}.{f['ident']}, value);\n  }}")
         elif f.get("kind") in ("button", "link") or f.get("data_type") in ("checkbox", "radio"):

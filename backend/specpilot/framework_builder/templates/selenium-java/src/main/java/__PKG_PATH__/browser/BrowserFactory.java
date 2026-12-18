@@ -81,7 +81,13 @@ public final class BrowserFactory {
     }
 
     private static Capabilities options(String browser, boolean headless) {
-        Map<String, Object> prefs = Map.of("download.default_directory", DOWNLOADS, "download.prompt_for_download", false);
+        // The password manager is off: after a sign-in its save or breach bubble can take the mouse, so clicks do nothing.
+        Map<String, Object> prefs = Map.of(
+                "download.default_directory", DOWNLOADS,
+                "download.prompt_for_download", false,
+                "credentials_enable_service", false,
+                "profile.password_manager_enabled", false,
+                "profile.password_manager_leak_detection", false);
         List<String> args = List.of("--window-size=" + WINDOW.width + "," + WINDOW.height, "--disable-gpu", "--no-sandbox",
                 "--disable-dev-shm-usage", "--disable-search-engine-choice-screen");
         switch (browser) {

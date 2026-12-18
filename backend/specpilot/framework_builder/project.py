@@ -184,6 +184,7 @@ module.exports = { AppBasePage };
 """
 
 _SE_TS = """import { By, WebElement } from 'selenium-webdriver';
+import { Select } from 'selenium-webdriver/lib/select';
 import { BasePage } from './base-page';
 import { loginIfNeeded } from '../support/auth';
 import { trackRequests, waitForRequests } from '../support/network';
@@ -250,13 +251,31 @@ export class AppBasePage extends BasePage {
     return this.ui.click(by);
   }
 
-  isVisible(by: By): Promise<boolean> {
-    return this.ui.isVisible(by);
+  /** Picks an option by its visible text. An empty text picks the first option (the placeholder). */
+  async choose(by: By, text: string): Promise<void> {
+    if (text === '') {
+      await new Select(await this.find(by)).selectByIndex(0);
+      return;
+    }
+    await this.ui.selectByText(by, text);
+  }
+
+  /** True when any element that matches is shown. Waits up to 3 seconds, because some apps validate after a short delay. */
+  async isVisible(by: By, timeoutMs = 3000): Promise<boolean> {
+    const end = Date.now() + timeoutMs;
+    do {
+      for (const el of await this.driver.findElements(by)) {
+        if (await el.isDisplayed().catch(() => false)) return true;
+      }
+      await this.driver.sleep(200);
+    } while (Date.now() < end);
+    return false;
   }
 }
 """
 
 _SE_JS = """const { By } = require('selenium-webdriver');
+const { Select } = require('selenium-webdriver/lib/select');
 const { BasePage } = require('./base-page');
 const { loginIfNeeded } = require('../support/auth');
 const { trackRequests, waitForRequests } = require('../support/network');
@@ -323,8 +342,25 @@ class AppBasePage extends BasePage {
     return this.ui.click(by);
   }
 
-  isVisible(by) {
-    return this.ui.isVisible(by);
+  /** Picks an option by its visible text. An empty text picks the first option (the placeholder). */
+  async choose(by, text) {
+    if (text === '') {
+      await new Select(await this.find(by)).selectByIndex(0);
+      return;
+    }
+    await this.ui.selectByText(by, text);
+  }
+
+  /** True when any element that matches is shown. Waits up to 3 seconds, because some apps validate after a short delay. */
+  async isVisible(by, timeoutMs = 3000) {
+    const end = Date.now() + timeoutMs;
+    do {
+      for (const el of await this.driver.findElements(by)) {
+        if (await el.isDisplayed().catch(() => false)) return true;
+      }
+      await this.driver.sleep(200);
+    } while (Date.now() < end);
+    return false;
   }
 }
 
@@ -397,10 +433,13 @@ The helpers use UiActions, so clicks wait, scroll the element into view and retr
 
 from __future__ import annotations
 
+import time
 from urllib.parse import urlparse
 
+from selenium.common.exceptions import WebDriverException
 from selenium.webdriver.remote.webdriver import WebDriver
 from selenium.webdriver.remote.webelement import WebElement
+from selenium.webdriver.support.ui import Select
 
 from framework.config import config
 from framework.pages.base_page import BasePage
@@ -454,8 +493,26 @@ class AppBasePage(BasePage):
     def click(self, locator) -> None:
         self.ui.click(locator)
 
-    def is_visible(self, locator) -> bool:
-        return self.ui.is_visible(locator)
+    def choose(self, locator, text: str) -> None:
+        """Picks an option by its visible text. An empty text picks the first option (the placeholder)."""
+        if text == "":
+            Select(self.find(locator)).select_by_index(0)
+            return
+        self.ui.select_by_text(locator, text)
+
+    def is_visible(self, locator, timeout: float = 3.0) -> bool:
+        """True when any element that matches is shown. Waits up to 3 seconds, because some apps validate after a short delay."""
+        end = time.monotonic() + timeout
+        while True:
+            for el in self.driver.find_elements(*locator):
+                try:
+                    if el.is_displayed():
+                        return True
+                except WebDriverException:
+                    pass
+            if time.monotonic() >= end:
+                return False
+            time.sleep(0.2)
 '''
 
 _PW_JAVA = """package __PKG__.pages;
@@ -544,7 +601,9 @@ import __PKG__.support.Network;
 import java.net.URI;
 import org.openqa.selenium.By;
 import org.openqa.selenium.WebDriver;
+import org.openqa.selenium.WebDriverException;
 import org.openqa.selenium.WebElement;
+import org.openqa.selenium.support.ui.Select;
 
 /**
  * Base for the page objects AutoQA Studio generates from exploration.
@@ -629,8 +688,38 @@ public abstract class AppBasePage extends BasePage {
         ui.click(locator);
     }
 
+    /** Picks an option by its visible text. An empty text picks the first option (the placeholder). */
+    protected void choose(By locator, String text) {
+        if (text.isEmpty()) {
+            new Select(find(locator)).selectByIndex(0);
+            return;
+        }
+        ui.selectByText(locator, text);
+    }
+
+    /** True when any element that matches is shown. Waits up to 3 seconds, because some apps validate after a short delay. */
     public boolean isVisible(By locator) {
-        return ui.isVisible(locator);
+        long end = System.currentTimeMillis() + 3000;
+        while (true) {
+            for (WebElement el : driver.findElements(locator)) {
+                try {
+                    if (el.isDisplayed()) {
+                        return true;
+                    }
+                } catch (WebDriverException ignored) {
+                    // The element changed while we looked at it. Check the next one.
+                }
+            }
+            if (System.currentTimeMillis() >= end) {
+                return false;
+            }
+            try {
+                Thread.sleep(200);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
     }
 }
 """
