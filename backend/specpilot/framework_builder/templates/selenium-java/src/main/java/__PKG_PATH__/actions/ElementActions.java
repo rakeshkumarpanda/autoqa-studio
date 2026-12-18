@@ -45,8 +45,20 @@ public class ElementActions {
         wait.withMessage(locator + " is still visible").until(ExpectedConditions.invisibilityOfElementLocated(locator));
     }
 
+    /** Waits until the element's text contains the given text. */
     public void waitForText(By locator, String text) {
         wait.until(ExpectedConditions.textToBePresentInElementLocated(locator, text));
+    }
+
+    /** Waits until the element's text is exactly the expected text, for values that change after an action. */
+    public String waitForExactText(By locator, String expected) {
+        return new WebDriverWait(driver, Duration.ofMillis(Config.get().timeoutMs()))
+                .withMessage("Text of " + locator + " did not become \"" + expected + "\"")
+                .until(d -> {
+                    List<WebElement> found = d.findElements(locator);
+                    String current = found.isEmpty() ? "" : found.get(0).getText().trim();
+                    return current.equals(expected) ? current : null;
+                });
     }
 
     // Mouse and keyboard

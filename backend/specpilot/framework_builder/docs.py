@@ -50,7 +50,7 @@ tests/login/test_login.py        example tests
 environments/                    dev.env, qa.env, staging.env
 test-data/                       data files used by tests""",
     "java": """src/main/java/{pkg_path}/
-  config/Config.java             settings from -D options, variables, environments/<env>.properties
+  config/Config.java             settings from -D options, variables, .env, environments/<env>.env
   browser/BrowserFactory.java    {factory_note}
   {driver_manager}
   actions/{actions_note}
@@ -69,7 +69,7 @@ src/test/java/{pkg_path}/
   tests/login/LoginTest.java     example tests
 src/test/resources/
   testng.xml                     suite, listeners, parallel settings
-  environments/                  dev, qa, staging settings
+environments/                    dev.env, qa.env, staging.env
 test-data/                       data files used by tests""",
 }
 
@@ -134,10 +134,43 @@ def _commands(o: "BuildOptions") -> dict[str, str]:
             "env": "mvn test -Denv=staging", "browser": "mvn test -Dbrowser=firefox"}
 
 
+def _sample(o: "BuildOptions") -> dict[str, str]:
+    """Where the sample tests and their parts live, and how to run them, for each stack."""
+    if o.language in ("typescript", "javascript"):
+        x = "ts" if o.language == "typescript" else "js"
+        run = {"npm": "npm run", "yarn": "yarn", "pnpm": "pnpm"}[o.build_tool]
+        test = f"cypress/e2e/sample-shop/shopping.cy.{x}" if o.tool == "cypress" else f"tests/sample-shop/shopping.spec.{x}"
+        fixtures = {"playwright": f"src/fixtures/sample-shop-fixtures.{x} creates the page objects for each test",
+                    "cypress": f"cypress.config.{x} passes the SAMPLE_* settings and the product rows to the tests",
+                    "selenium": f"src/fixtures/test-hooks.{x} (useBrowser) starts and closes a browser for each test"}[o.tool]
+        folders = (f"{test.rsplit('/', 1)[0]}/, src/pages/sample-shop/, src/components/sample-shop/"
+                   + (f", src/fixtures/sample-shop-fixtures.{x}" if o.tool == "playwright" else ""))
+        return {"run": f"{run} test:sample", "test": test, "fixtures": fixtures,
+                "pages": "src/pages/sample-shop/ (shop-login-page, products-page, cart-page)",
+                "component": f"src/components/sample-shop/shop-header.{x}", "actions": f"src/actions/ui-actions.{x}",
+                "folders": folders}
+    if o.language == "python":
+        pre = "poetry run " if o.build_tool == "poetry" else ""
+        return {"run": f"{pre}pytest -m sample", "test": "tests/sample_shop/test_shopping.py",
+                "fixtures": "tests/sample_shop/conftest.py signs in and gives the test its page objects",
+                "pages": "framework/pages/sample_shop/ (shop_login_page, products_page, cart_page)",
+                "component": "framework/components/sample_shop/shop_header.py", "actions": "framework/actions/ui_actions.py",
+                "folders": "tests/sample_shop/, framework/pages/sample_shop/, framework/components/sample_shop/"}
+    pkg = o.java_package.replace(".", "/")
+    run = "gradle test -Dgroups=sample" if o.build_tool == "gradle" else "mvn test -Dgroups=sample"
+    return {"run": run, "test": f"src/test/java/{pkg}/tests/sampleshop/ShoppingTest.java",
+            "fixtures": f"src/test/java/{pkg}/base/BaseTest.java starts and closes the browser for each test",
+            "pages": f"src/main/java/{pkg}/pages/sampleshop/ (ShopLoginPage, ProductsPage, CartPage)",
+            "component": f"src/main/java/{pkg}/components/sampleshop/ShopHeader.java",
+            "actions": f"src/main/java/{pkg}/actions/ (ElementActions, BrowserActions)",
+            "folders": f"the sampleshop packages under src/test/java/{pkg}/tests, pages and components"}
+
+
 def readme(o: "BuildOptions") -> str:
     from .builder import OPTIONS, stack_label
 
     c = _commands(o)
+    sample = _sample(o)
     ci_names = ", ".join(OPTIONS["ci"][k] for k in o.ci) or "none selected"
     return f"""# {o.project_name}
 
@@ -154,12 +187,33 @@ cp .env.example .env               # add TEST_USERNAME and TEST_PASSWORD
 
 Open `reports/report.html` after the run.
 
+## Start here: the sample tests
+
+The framework comes with working sample tests against a public practice shop, so you can see a full run
+before writing anything. They sign in, search, add products to the cart, change the quantity and empty the cart.
+They need no setup: the shop address and its published practice account are in `environments/<env>.env`
+(`SAMPLE_APP_URL`, `SAMPLE_USERNAME`, `SAMPLE_PASSWORD`).
+
+Run them on their own with `{sample['run']}`, then follow one test through the framework:
+
+1. The test: `{sample['test']}`. Read the comment at the top first.
+2. Setup for each test: {sample['fixtures']}.
+3. Page objects: {sample['pages']}. They hold locators and actions, never checks.
+4. A component shared by many pages: {sample['component']}.
+5. Every click and fill goes through {sample['actions']}, which adds waits and named report steps.
+6. Settings come from the config file, and data from `test-data/sample-shop-products.csv` (one test per row).
+7. The report plugin writes `reports/report.html`, `reports/results.json` and `reports/junit.xml`.
+
+When you no longer need them, delete {sample['folders']},
+`test-data/sample-shop-products.csv` and the three SAMPLE_* lines in each `environments/*.env` file.
+
 ## Everyday commands
 
 | What | Command |
 |---|---|
 | Run every test | `{c['all']}` |
 | Run the smoke suite | `{c['smoke']}` |
+| Run only the sample tests | `{sample['run']}` |
 | Watch the browser | `{c['headed']}` |
 | Test another environment | `{c['env']}` |
 | Use another browser | `{c['browser']}` |
@@ -221,6 +275,7 @@ They were agreed by a review panel of a scalability architect, a simplicity advo
 3. Tests do the checks, one behaviour per test, in the order arrange, act, assert.
 4. Fixtures or one base test give each test a fresh browser. No test depends on another test or on order.
 5. One browser per thread, so tests can run in parallel. No static or shared browser.
+   Page objects are created inside each test or fixture, never kept in shared fields.
 6. One typed config. Secrets only come from `.env` or CI secret variables, and are masked in logs.
 7. Not used, on purpose: Screenplay, BDD by default, dependency injection containers, deep inheritance.
    Each one makes the code harder to follow for little gain.

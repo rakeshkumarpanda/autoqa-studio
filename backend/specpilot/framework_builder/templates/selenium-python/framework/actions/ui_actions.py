@@ -42,6 +42,24 @@ class UiActions:
     def wait_for_hidden(self, target: Target) -> None:
         self.wait.until(EC.invisibility_of_element_located(self.by(target)), f"{target} is still visible")
 
+    def wait_for_text(self, target: Target, expected: str) -> str:
+        """Waits until the element's text equals the expected text, for values that change after an action."""
+        def has_text(_driver) -> str | bool:
+            found = self.driver.find_elements(*self.by(target))
+            current = found[0].text.strip() if found else ""
+            return current if current == expected else False
+
+        return self.wait.until(has_text, f"Text of {target} did not become {expected!r}")
+
+    def wait_for_text_containing(self, target: Target, part: str) -> str:
+        """Waits until the element's text contains the given part."""
+        def has_part(_driver) -> str | bool:
+            found = self.driver.find_elements(*self.by(target))
+            current = found[0].text.strip() if found else ""
+            return current if part in current else False
+
+        return self.wait.until(has_part, f"Text of {target} did not contain {part!r}")
+
     def wait_for_url(self, part: str) -> None:
         self.wait.until(EC.url_contains(part), f"URL did not contain {part}")
 
