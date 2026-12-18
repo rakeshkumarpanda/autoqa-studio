@@ -1,10 +1,77 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { api, Project } from '../api';
+import { api, Project, ProjectOverview } from '../api';
 import { Badge, Card, Empty, ErrorText, Field, useData } from '../components';
 import { DeleteProjectButtons } from './DeleteProject';
 
 const STEPS = ['Project', 'Application', 'Review'];
+
+function nextStep(o?: ProjectOverview): { text: string; to: string } {
+  if (!o || (o.screens === 0 && o.requirements === 0)) return { text: 'Generate test cases', to: 'inputs' };
+  if (o.test_cases === 0) return { text: 'Generate test cases', to: 'inputs' };
+  if (o.approved_cases === 0) return { text: 'Review and approve test cases', to: 'test-cases' };
+  if (!o.last_run) return { text: 'Generate scripts and run them', to: 'scripts' };
+  return { text: 'See the latest run', to: 'runs' };
+}
+
+function ProjectCard({ p, onDone }: { p: Project; onDone: (how: string) => void }) {
+  const o = p.overview;
+  const run = o?.last_run;
+  const pct = run && run.total ? Math.round((100 * run.passed) / run.total) : 0;
+  const next = nextStep(o);
+  return (
+    <div className="card project-card">
+      <div className="project-card-head">
+        <div style={{ minWidth: 0 }}>
+          <h3>
+            <Link to={`/projects/${p.id}`}>{p.name}</Link>
+          </h3>
+          <div className="muted small">{[p.client, p.product].filter(Boolean).join(' / ') || 'No client set'}</div>
+        </div>
+        <div className="row">
+          <Badge value={p.app_type} />
+          <Badge value={p.domain} />
+        </div>
+      </div>
+      {p.app_url && (
+        <a className="small project-url" href={p.app_url} target="_blank" rel="noreferrer" title={p.app_url}>
+          {p.app_url}
+        </a>
+      )}
+      <div className="stat-row">
+        <div className="stat"><div className="stat-num">{o?.screens ?? 0}</div><div className="stat-label">Screens</div></div>
+        <div className="stat"><div className="stat-num">{o?.requirements ?? 0}</div><div className="stat-label">Requirements</div></div>
+        <div className="stat"><div className="stat-num">{o?.test_cases ?? 0}</div><div className="stat-label">Cases</div></div>
+        <div className="stat">
+          <div className="stat-num">{run ? `${pct}%` : '0%'}</div>
+          <div className="stat-label">{run ? 'Pass rate' : 'Not run yet'}</div>
+        </div>
+      </div>
+      {run && run.total > 0 && (
+        <div className="pass-bar" title={`${run.passed} passed, ${run.failed} failed, ${run.skipped} skipped`}>
+          <span className="pass" style={{ width: `${(100 * run.passed) / run.total}%` }} />
+          <span className="fail" style={{ width: `${(100 * run.failed) / run.total}%` }} />
+          <span className="skip" style={{ width: `${(100 * run.skipped) / run.total}%` }} />
+        </div>
+      )}
+      {run && run.total > 0 && (
+        <div className="small muted">{run.passed} passed, {run.failed} failed, {run.skipped} skipped</div>
+      )}
+      <div className="project-card-foot">
+        <Link className="button primary" to={`/projects/${p.id}/${next.to}`}>
+          {next.text}
+        </Link>
+        <span className="spacer" />
+        <details className="more-menu">
+          <summary title="More actions">More</summary>
+          <div className="more-menu-body">
+            <DeleteProjectButtons small project={p} onDone={onDone} />
+          </div>
+        </details>
+      </div>
+    </div>
+  );
+}
 
 export default function ProjectsPage() {
   const { data: projects, reload } = useData<Project[]>('/api/projects');
@@ -29,22 +96,9 @@ export default function ProjectsPage() {
       {msg && <div className="notice">{msg}</div>}
       {creating && <NewProject onCancel={() => setCreating(false)} onCreated={reload} />}
       {projects && projects.length === 0 && !creating && <Empty>No projects yet. Create one to start.</Empty>}
-      <div className="grid3">
+      <div className="project-grid">
         {projects?.map((p) => (
-          <Card key={p.id}>
-            <h3>
-              <Link to={`/projects/${p.id}`}>{p.name}</Link>
-            </h3>
-            <div className="muted small">{[p.client, p.product].filter(Boolean).join(' / ') || 'No client set'}</div>
-            <div className="row" style={{ marginTop: 8 }}>
-              <Badge value={p.app_type} />
-              <Badge value={p.domain} />
-            </div>
-            {p.app_url && <div className="small muted" style={{ marginTop: 6 }}>{p.app_url}</div>}
-            <div className="row" style={{ marginTop: 10 }}>
-              <DeleteProjectButtons small project={p} onDone={done(p.name)} />
-            </div>
-          </Card>
+          <ProjectCard key={p.id} p={p} onDone={done(p.name)} />
         ))}
       </div>
       <div style={{ marginTop: 16 }}>

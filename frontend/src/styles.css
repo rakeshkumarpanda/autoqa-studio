@@ -114,3 +114,30 @@ img.shot { max-width: 100%; border: 1px solid var(--line); border-radius: 6px; }
 .row.between { justify-content: space-between; }
 .ok-text { color: var(--green); }
 .help-list { margin: 8px 0 0; padding-left: 20px; line-height: 1.6; }
+
+/* Dashboard project cards */
+.project-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 16px; }
+.project-card { display: flex; flex-direction: column; gap: 10px; margin-bottom: 0; transition: box-shadow 0.15s, border-color 0.15s; }
+.project-card:hover { border-color: #c9d3e3; box-shadow: 0 4px 14px rgba(29, 36, 48, 0.08); }
+.project-card h3 { margin-bottom: 2px; font-size: 17px; }
+.project-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.project-url { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stat-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.stat { background: var(--grey-bg); border-radius: 6px; padding: 8px 10px; }
+.stat-num { font-size: 18px; font-weight: 600; }
+.stat-label { font-size: 11.5px; color: var(--muted); }
+.pass-bar { display: flex; height: 6px; border-radius: 3px; overflow: hidden; background: var(--grey-bg); }
+.pass-bar .pass { background: var(--green); }
+.pass-bar .fail { background: var(--red); }
+.pass-bar .skip { background: #b7bfcb; }
+.project-card-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: auto; padding-top: 10px; border-top: 1px solid var(--line); }
+a.button { display: inline-block; text-decoration: none; border-radius: 6px; padding: 7px 12px; font-weight: 500; }
+a.button.primary { background: var(--brand); color: #fff; }
+a.button.primary:hover { background: var(--brand-dark); }
+.stat-row { grid-template-columns: 1fr 1.35fr 1fr 1.1fr; }
+.stat-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.more-menu { position: relative; }
+.more-menu summary { list-style: none; cursor: pointer; padding: 7px 12px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+.more-menu summary::-webkit-details-marker { display: none; }
+.more-menu[open] summary { border-color: #b9c2cf; }
+.more-menu-body { position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 5; background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 10px; box-shadow: 0 6px 18px rgba(29, 36, 48, 0.12); display: flex; gap: 8px; white-space: nowrap; }

@@ -59,7 +59,31 @@ class AccountIn(BaseModel):
 @router.get("")
 def list_projects(include_archived: bool = False, db: Session = Depends(get_db)):
     out = [to_dict(p) for p in db.scalars(select(Project).order_by(Project.id.desc()))]
-    return out if include_archived else [p for p in out if not (p.get("settings") or {}).get("archived")]
+    out = out if include_archived else [p for p in out if not (p.get("settings") or {}).get("archived")]
+    for p in out:
+        p["overview"] = _overview(db, p["id"])
+    return out
+
+
+def _overview(db: Session, pid: int) -> dict:
+    """Counts shown on the dashboard card."""
+    from sqlalchemy import func
+
+    from ..models import PageObject, Requirement, Run, TestCase
+
+    def count(model, *where) -> int:
+        return db.scalar(select(func.count()).select_from(model).where(model.project_id == pid, *where)) or 0
+
+    last = db.scalar(select(Run).where(Run.project_id == pid).order_by(Run.id.desc()).limit(1))
+    s = (last.summary or {}) if last else {}
+    return {
+        "screens": count(PageObject),
+        "requirements": count(Requirement),
+        "test_cases": count(TestCase),
+        "approved_cases": count(TestCase, TestCase.status == "Approved"),
+        "last_run": {"status": last.status, "total": s.get("total", 0), "passed": s.get("passed", 0), "failed": s.get("failed", 0),
+                     "skipped": s.get("skipped", 0), "at": (last.finished_at or last.created_at).isoformat() if (last.finished_at or last.created_at) else ""} if last else None,
+    }
 
 
 @router.post("")

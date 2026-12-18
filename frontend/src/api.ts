@@ -64,6 +64,15 @@ export interface Project {
   template_mapping: Record<string, any>;
   settings: Record<string, any>;
   state?: GateState;
+  overview?: ProjectOverview;
+}
+
+export interface ProjectOverview {
+  screens: number;
+  requirements: number;
+  test_cases: number;
+  approved_cases: number;
+  last_run: { status: string; total: number; passed: number; failed: number; skipped: number; at: string } | null;
 }
 
 export const P = (id: number | string) => `/api/projects/${id}`;
