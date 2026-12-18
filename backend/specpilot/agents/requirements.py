@@ -201,6 +201,9 @@ def save_items(db: Session, project: Project, items: list[dict], derived: bool, 
     counters = _next_keys(db, project.id)
     prefix = {"requirement": "REQ", "business_rule": "BR", "pricing_rule": "PR"}
     saved = []
+    from ..ai.sanitize import requirement as _clean_req
+
+    items = [x for x in (_clean_req(it) for it in (items or [])) if x]
     for it in items:
         kind = it.get("kind") if it.get("kind") in prefix else "requirement"
         if kind == "pricing_rule" and project.domain not in ("insurance", "finance", "pricing") and not derived and not it.get("details"):
@@ -515,9 +518,9 @@ def run_from_exploration(db: Session, project: Project, ai: AILayer, progress=la
                                       context, base, progress=lambda i, m="": progress(25 + i * 9, m))
         else:
             found = ai.complete_json("test_design", SYSTEM_EXPLORE, context, offline=lambda: None) or []
-            found = found if isinstance(found, list) else found.get("items", [])
+            found = found if isinstance(found, list) else (found.get("items", []) if isinstance(found, dict) else [])
             known = {str(it.get("title", "")).strip().lower() for it in base}
-            items = base + [it for it in found if str(it.get("title", "")).strip().lower() not in known]
+            items = base + [it for it in found if isinstance(it, dict) and str(it.get("title", "")).strip().lower() not in known]
     else:
         items = base
     for it in items:
@@ -581,6 +584,6 @@ def run_from_code(db: Session, project: Project, ai: AILayer, progress=lambda p,
             progress(10 + int(70 * i / max(1, len(chunks))), f"Deriving from code part {i + 1} of {len(chunks)}")
             scope = f"Client: {project.client or 'all'}. Product: {project.product or 'all'}. Domain: {project.domain}."
             result = ai.complete_json("requirements_from_code", SYSTEM_CODE, f"{scope}\n\n{chunk}", offline=lambda: [])
-            items.extend(result if isinstance(result, list) else result.get("items", []))
+            items.extend(result if isinstance(result, list) else (result.get("items", []) if isinstance(result, dict) else []))
     saved = save_items(db, project, items, derived=True)
     return {"count": len(saved), "warnings": ai.warnings}

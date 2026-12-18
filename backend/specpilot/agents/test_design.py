@@ -298,7 +298,11 @@ def generate(db: Session, project: Project, ai: AILayer, keys: list[str] | None 
             if result is None:
                 cases = offline_cases(project, reqs)
                 break
-            cases.extend(result if isinstance(result, list) else result.get("cases", []))
+            cases.extend(result if isinstance(result, list) else (result.get("cases", []) if isinstance(result, dict) else []))
+    # Every case, from the rule engine or an AI, is cleaned to the stored shape first.
+    from ..ai.sanitize import test_case as _clean_case
+
+    cases = [x for x in (_clean_case(c, tuple(CATEGORIES)) for c in (cases if isinstance(cases, list) else [])) if x]
     # Replace earlier draft cases for these requirements. Reviewed cases stay.
     keys_set = {r.key for r in reqs}
     for old in db.scalars(select(TestCase).where(TestCase.project_id == project.id, TestCase.decision == "")):

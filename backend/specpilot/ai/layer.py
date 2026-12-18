@@ -130,11 +130,12 @@ class Resolved:
 
 
 class AILayer:
-    def __init__(self, db: Session, project_id: int | None = None, run_ref: str = "", confirmed: bool = False):
+    def __init__(self, db: Session, project_id: int | None = None, run_ref: str = "", confirmed: bool = False, force_offline: bool = False):
         self.db = db
         self.project_id = project_id
         self.run_ref = run_ref
         self.confirmed = confirmed
+        self.force_offline = force_offline  # the safe retry: every task uses the built-in rule engine
         self.warnings: list[str] = []
 
     # ------------------------------------------------------------------ settings
@@ -150,6 +151,8 @@ class AILayer:
         return conn
 
     def resolve(self, task: str) -> Resolved:
+        if self.force_offline:
+            return Resolved(AIProviderConnection(name="Built-in rule engine", provider="offline", is_default=False, status="ok"), "specpilot-rules", "medium", None, "", None)
         setting = None
         if self.project_id:
             setting = self.db.scalar(select(TaskModelSetting).where(TaskModelSetting.project_id == self.project_id, TaskModelSetting.task == task))

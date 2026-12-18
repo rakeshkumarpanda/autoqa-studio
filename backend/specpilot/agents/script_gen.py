@@ -223,7 +223,7 @@ def generate(db: Session, project: Project, ai: AILayer, progress=lambda p, m=""
                 }
                 try:
                     res = ai.complete_json("script_generation", SYSTEM, f"Context:\n{json.dumps(context)[:80000]}\n\nGenerated file {gen.path}:\n{gen.code}", offline=lambda: None)
-                    new_code = (res or {}).get("code", "")
+                    new_code = res.get("code", "") if isinstance(res, dict) else ""
                     ok, missing = assertions_preserved(gen.code, new_code) if new_code else (False, [])
                     if new_code and ok:
                         gen = GenFile(gen.path, new_code, gen.kind)

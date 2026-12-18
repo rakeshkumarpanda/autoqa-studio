@@ -168,17 +168,19 @@ def run(db: Session, project: Project, ai: AILayer, progress=lambda p, m="": Non
         for i, chunk in enumerate(chunks):
             progress(20 + int(70 * i / max(1, len(chunks))), f"Reviewing code part {i + 1} of {len(chunks)}")
             res = ai.complete_json("defect_review", SYSTEM, f"Approved requirements:\n{req_text[:60000]}\n\nCode:\n{chunk}", offline=lambda: [])
-            findings.extend(res if isinstance(res, list) else res.get("findings", []))
+            findings.extend(res if isinstance(res, list) else (res.get("findings", []) if isinstance(res, dict) else []))
     for old in db.scalars(select(SuspectedDefect).where(SuspectedDefect.project_id == project.id, SuspectedDefect.status == "suspected", SuspectedDefect.source == "code_review")):
         db.delete(old)
     db.flush()
     n = len(list(db.scalars(select(SuspectedDefect.id).where(SuspectedDefect.project_id == project.id))))
+    findings = [fd for fd in findings if isinstance(fd, dict)]
     for fd in findings:
         n += 1
+        line_m = re.search(r"\d+", str(fd.get("line") or "0"))
         db.add(SuspectedDefect(
             project_id=project.id, key=f"SD-{n:04d}", title=str(fd.get("title", ""))[:500], category=str(fd.get("category", "Requirement mismatch"))[:60],
-            file=str(fd.get("file", ""))[:500], line=int(fd.get("line") or 0), rule_ref=str(fd.get("rule_ref", ""))[:200],
-            evidence=mask(str(fd.get("evidence", ""))), severity=str(fd.get("severity", "Medium"))[:10], confidence=to_confidence(fd.get("confidence"), 0.5),
+            file=str(fd.get("file", ""))[:500], line=int(line_m.group()) if line_m else 0, rule_ref=str(fd.get("rule_ref", ""))[:200],
+            evidence=mask(str(fd.get("evidence", ""))), severity=str(fd.get("severity") or "Medium").strip().capitalize()[:10], confidence=to_confidence(fd.get("confidence"), 0.5),
         ))
     db.flush()
     return {"count": len(findings), "warnings": ai.warnings}
