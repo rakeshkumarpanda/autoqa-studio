@@ -15,7 +15,7 @@ export default function App() {
     <div className="layout">
       <nav className="sidebar" aria-label="Main">
         <NavLink to="/" className="logo" end>
-          SpecPilot
+          AutoQA Studio
         </NavLink>
         <NavLink to="/" end>
           Projects

@@ -13,7 +13,7 @@ services:
       # SPECPILOT_GITHUB_CLIENT_ID: ""
       # SPECPILOT_GITHUB_CLIENT_SECRET: ""
 
-  # Demo insurance app with planted pricing bugs, for trying SpecPilot.
+  # Demo insurance app with planted pricing bugs, for trying AutoQA Studio.
   demo:
     build: .
     working_dir: /app/demo/acme_motor

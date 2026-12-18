@@ -8,7 +8,7 @@ export default function AISettingsPage() {
     <>
       <h1>AI providers and models</h1>
       <p className="muted">
-        Every model call goes through one AI layer with budgets, cost estimates, logging and retries. Credentials and OTPs are never sent to a model. Without any provider, SpecPilot uses the free built-in rule engine.
+        Every model call goes through one AI layer with budgets, cost estimates, logging and retries. Credentials and OTPs are never sent to a model. Without any provider, AutoQA Studio uses the free built-in rule engine.
       </p>
       <AIPlans />
       <Connections />

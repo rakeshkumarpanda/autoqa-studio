@@ -75,7 +75,7 @@ export default function RuntimePrompts() {
   };
 
   return (
-    <Modal title="SpecPilot needs your input">
+    <Modal title="AutoQA Studio needs your input">
       <p>
         {current.reason || 'A step needs a value from you.'} Site: <strong>{current.site}</strong>
         {current.environment ? ` (${current.environment})` : ''}.

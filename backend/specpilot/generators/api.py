@@ -209,7 +209,7 @@ def api_tests(collection: dict, environment: dict | None, profile: dict) -> list
             if not junit:
                 imports = imports.replace("assertEquals(", "assertEquals(")
             helper = "    private static String env(String name, String fallback) {\n        String v = System.getenv(name);\n        return v == null || v.isEmpty() ? fallback : v;\n    }\n\n"
-            code = f"package {pkg}.api;\n\n{imports}\n/** {comment_safe(folder)}: generated from the Postman collection by SpecPilot. */\npublic class {name}ApiTest {{\n{fields}{helper}" + "\n\n".join(methods) + "\n}\n"
+            code = f"package {pkg}.api;\n\n{imports}\n/** {comment_safe(folder)}: generated from the Postman collection by AutoQA Studio. */\npublic class {name}ApiTest {{\n{fields}{helper}" + "\n\n".join(methods) + "\n}\n"
             if not junit:
                 # TestNG assertEquals takes (actual, expected).
                 code = re.sub(r"assertEquals\((\d+), ([^;]+)\);", r"assertEquals(\2, \1);", code)

@@ -339,7 +339,7 @@ class Explorer:
         """Return 'ok', 'blocked' or 'stop'."""
         site = urlparse(page.url).hostname or page.url
         if info.get("hasCaptcha"):
-            self.notes.append(f"CAPTCHA found on {page.url}. SpecPilot never bypasses CAPTCHA. Ask the team to turn it off or allowlist the runner on the test environment.")
+            self.notes.append(f"CAPTCHA found on {page.url}. AutoQA Studio never bypasses CAPTCHA. Ask the team to turn it off or allowlist the runner on the test environment.")
             return "stop"
         acct = self._account(env)
         if info.get("hasPassword"):

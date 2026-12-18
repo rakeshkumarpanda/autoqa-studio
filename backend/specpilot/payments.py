@@ -54,7 +54,7 @@ def validate_card(number: str, expiry: str, cvv: str) -> str:
     if not d.isdigit():
         return "The card number must contain digits only."
     if not is_test_card(d):
-        return ("This is not a published sandbox test card. SpecPilot only stores test cards, for example "
+        return ("This is not a published sandbox test card. AutoQA Studio only stores test cards, for example "
                 "4242 4242 4242 4242 (Stripe) or 4111 1111 1111 1111. Never enter a real card.")
     if expiry and not re.fullmatch(r"(0[1-9]|1[0-2])\s*/\s*(\d{2}|\d{4})", expiry.strip()):
         return "Enter the expiry as MM/YY."

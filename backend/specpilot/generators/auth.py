@@ -32,7 +32,7 @@ PW_TS = """import { Page } from '@playwright/test';
 import { credentials } from './credentials';
 import { otpProvider } from './otp';
 
-/** Selectors recorded by SpecPilot exploration. Values come from environment variables only. */
+/** Selectors recorded by AutoQA Studio exploration. Values come from environment variables only. */
 export const LOGIN = __CFG__;
 
 /** Signs in when the page shows the recorded login form. Returns true when it signed in. */
@@ -61,7 +61,7 @@ export async function loginIfNeeded(page: Page): Promise<boolean> {
 PW_JS = """const { credentials } = require('./credentials');
 const { otpProvider } = require('./otp');
 
-/** Selectors recorded by SpecPilot exploration. Values come from environment variables only. */
+/** Selectors recorded by AutoQA Studio exploration. Values come from environment variables only. */
 const LOGIN = __CFG__;
 
 /** Signs in when the page shows the recorded login form. Returns true when it signed in. */
@@ -93,7 +93,7 @@ SEL_TS = """import { By, WebDriver } from 'selenium-webdriver';
 import { credentials } from './credentials';
 import { otpProvider } from './otp';
 
-/** Selectors recorded by SpecPilot exploration. Values come from environment variables only. */
+/** Selectors recorded by AutoQA Studio exploration. Values come from environment variables only. */
 export const LOGIN = __CFG__;
 
 /** Signs in when the page shows the recorded login form. Returns true when it signed in. */
@@ -121,7 +121,7 @@ SEL_JS = """const { By } = require('selenium-webdriver');
 const { credentials } = require('./credentials');
 const { otpProvider } = require('./otp');
 
-/** Selectors recorded by SpecPilot exploration. Values come from environment variables only. */
+/** Selectors recorded by AutoQA Studio exploration. Values come from environment variables only. */
 const LOGIN = __CFG__;
 
 /** Signs in when the page shows the recorded login form. Returns true when it signed in. */
@@ -147,7 +147,7 @@ async function loginIfNeeded(driver) {
 module.exports = { LOGIN, loginIfNeeded };
 """
 
-CY = """// Sign-in command. Selectors were recorded by SpecPilot exploration.
+CY = """// Sign-in command. Selectors were recorded by AutoQA Studio exploration.
 // Credentials come from environment variables (SP_USERNAME, SP_PASSWORD) through cypress.config.
 const LOGIN = __CFG__;
 
@@ -187,7 +187,7 @@ CY_DTS = """declare global {
 export {};
 """
 
-PY_PW = '''"""Sign-in helper. Selectors were recorded by SpecPilot exploration. Values come from environment variables only."""
+PY_PW = '''"""Sign-in helper. Selectors were recorded by AutoQA Studio exploration. Values come from environment variables only."""
 
 from __future__ import annotations
 
@@ -230,7 +230,7 @@ def login_if_needed(page: Page) -> bool:
     return True
 '''
 
-PY_SEL = '''"""Sign-in helper. Selectors were recorded by SpecPilot exploration. Values come from environment variables only."""
+PY_SEL = '''"""Sign-in helper. Selectors were recorded by AutoQA Studio exploration. Values come from environment variables only."""
 
 from __future__ import annotations
 
@@ -277,7 +277,7 @@ import com.microsoft.playwright.Page;
 import com.microsoft.playwright.options.WaitForSelectorState;
 import java.net.URI;
 
-/** Sign-in helper. Selectors were recorded by SpecPilot exploration. Values come from environment variables only. */
+/** Sign-in helper. Selectors were recorded by AutoQA Studio exploration. Values come from environment variables only. */
 public final class Login {
     public static final String USER = __USER__;
     public static final String PASSWORD = __PASSWORD__;
@@ -323,7 +323,7 @@ import java.net.URI;
 import org.openqa.selenium.By;
 import org.openqa.selenium.WebDriver;
 
-/** Sign-in helper. Selectors were recorded by SpecPilot exploration. Values come from environment variables only. */
+/** Sign-in helper. Selectors were recorded by AutoQA Studio exploration. Values come from environment variables only. */
 public final class Login {
     public static final String USER = __USER__;
     public static final String PASSWORD = __PASSWORD__;

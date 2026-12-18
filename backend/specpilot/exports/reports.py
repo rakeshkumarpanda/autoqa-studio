@@ -81,8 +81,8 @@ def _table(rows: list[dict], cols: list[str]) -> str:
 def html_report(db: Session, project: Project, run: Run | None = None) -> str:
     cov = coverage(db, project)
     dfs = defects(db, project)
-    parts = [f"<!DOCTYPE html><html><head><meta charset='utf-8'><title>SpecPilot report: {html.escape(project.name)}</title><style>{CSS}</style></head><body>"]
-    parts.append(f"<h1>SpecPilot report: {html.escape(project.name)}</h1><p class='muted'>Client: {html.escape(project.client or '-')} | Product: {html.escape(project.product or '-')} | App type: {project.app_type}</p>")
+    parts = [f"<!DOCTYPE html><html><head><meta charset='utf-8'><title>AutoQA Studio report: {html.escape(project.name)}</title><style>{CSS}</style></head><body>"]
+    parts.append(f"<h1>AutoQA Studio report: {html.escape(project.name)}</h1><p class='muted'>Client: {html.escape(project.client or '-')} | Product: {html.escape(project.product or '-')} | App type: {project.app_type}</p>")
     parts.append("<h2>Coverage</h2><div class='kpis'>" + "".join(f"<div class='kpi'><span class='muted'>{k}</span><b>{v}</b></div>" for k, v in [("Requirements", cov["requirements"]), ("Covered", cov["covered"]), ("Coverage", f"{cov['coverage_pct']}%"), ("Test cases", cov["test_cases"])]) + "</div>")
     parts.append(_table([{"Test type": k, "Cases": v} for k, v in cov["by_type"].items()], ["Test type", "Cases"]))
     parts.append("<h3>Traceability matrix</h3>" + _table([{**r, "derived": "DERIVED" if r["derived"] else ""} for r in cov["matrix"]], ["key", "title", "derived", "status", "total"] + [c for c in CATEGORIES if cov["by_type"].get(c)]))

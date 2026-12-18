@@ -1,6 +1,6 @@
 """Version control connectors (plan 7.1).
 
-Sign-in uses each provider's OAuth flow in the browser. SpecPilot never asks
+Sign-in uses each provider's OAuth flow in the browser. AutoQA Studio never asks
 for passwords. Tokens are stored encrypted. The dev repo is read only.
 Generated code reaches the QA repo only through a pull request.
 """
@@ -174,7 +174,7 @@ def push_branch(repo_dir: Path, files_root: Path, files: list[str], branch: str,
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
     _git(["add", "-A"], repo_dir, None, None)
-    _git(["-c", "user.name=SpecPilot", "-c", "user.email=specpilot@users.noreply.local", "commit", "-m", message], repo_dir, None, None)
+    _git(["-c", "user.name=AutoQA Studio", "-c", "user.email=specpilot@users.noreply.local", "commit", "-m", message], repo_dir, None, None)
     _git(["push", "-u", "origin", branch], repo_dir, provider, token)
 
 

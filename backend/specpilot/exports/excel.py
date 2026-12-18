@@ -61,7 +61,7 @@ def read_template_headers(path: Path) -> dict:
 
 
 def auto_map(headers: list[str]) -> dict[str, str]:
-    """Map each template column to a SpecPilot field name (or '' to leave empty)."""
+    """Map each template column to a AutoQA Studio field name (or '' to leave empty)."""
     mapping: dict[str, str] = {}
     used: set[str] = set()
     for h in headers:
@@ -156,7 +156,7 @@ def export_test_cases(cases: list[dict], template: Path | None = None, mapping: 
     readme.append(["How to review"])
     readme.append(["1. In the Decision column choose Approve, Modify or Reject for each row."])
     readme.append(["2. For Modify, edit the row and explain the change in Comments."])
-    readme.append(["3. Keep the ID column unchanged. Save and upload the file in SpecPilot."])
+    readme.append(["3. Keep the ID column unchanged. Save and upload the file in AutoQA Studio."])
     readme.append(["Rows marked [DERIVED] come from code, not from a business document. Check them against the business rules."])
     buf = io.BytesIO()
     wb.save(buf)
@@ -179,7 +179,7 @@ def export_review(rows: list[dict], columns: list[str], title: str) -> bytes:
 
 
 def read_review(data: bytes, id_candidates: list[str], mapping: dict | None = None) -> list[dict]:
-    """Read an uploaded review file. Returns rows as dicts keyed by SpecPilot column names."""
+    """Read an uploaded review file. Returns rows as dicts keyed by AutoQA Studio column names."""
     wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True)
     ws = wb.worksheets[0]
     header_row, headers = 1, []

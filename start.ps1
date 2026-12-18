@@ -1,4 +1,4 @@
-# Start SpecPilot on Windows: http://localhost:8000. Add -Demo to also start the demo app on :8001.
+# Start AutoQA Studio on Windows: http://localhost:8000. Add -Demo to also start the demo app on :8001.
 param([switch]$Demo)
 Set-Location $PSScriptRoot
 if (-not (Test-Path .venv)) { python -m venv .venv }
@@ -12,5 +12,5 @@ if ($Demo) {
 }
 if (-not $env:SPECPILOT_ALLOW_LOCAL_REPOS) { $env:SPECPILOT_ALLOW_LOCAL_REPOS = "1" }
 Set-Location backend
-Write-Host "SpecPilot: http://localhost:8000"
+Write-Host "AutoQA Studio: http://localhost:8000"
 uvicorn specpilot.main:app --port 8000

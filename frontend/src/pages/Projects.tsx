@@ -131,7 +131,7 @@ function NewProject({ onCancel, onCreated }: { onCancel: () => void; onCreated: 
     if (s === 0 && f.name.length > 200) return 'Keep the name under 200 characters.';
     if (s === 1 && f.app_type !== 'api' && !f.app_url.trim()) return 'Enter the URL of the test environment for web testing.';
     if (s === 1 && f.app_url && !/^https?:\/\/[^\s]+$/i.test(f.app_url.trim())) return 'The URL must start with http:// or https://';
-    if (s === 1 && /:\/\/(www\.|prod\.|production\.)/i.test(f.app_url)) return 'This looks like a production address. SpecPilot only explores test, QA or staging environments.';
+    if (s === 1 && /:\/\/(www\.|prod\.|production\.)/i.test(f.app_url)) return 'This looks like a production address. AutoQA Studio only explores test, QA or staging environments.';
     return '';
   };
   const next = () => {

@@ -2,7 +2,7 @@
 
 The user signs in once in the browser (Claude Pro or Max, ChatGPT Plus or Pro,
 Google account). The vendor CLI keeps the sign-in on the user's computer.
-SpecPilot never sees a password, token or API key: it only runs the CLI with a
+AutoQA Studio never sees a password, token or API key: it only runs the CLI with a
 prompt and reads the reply.
 
 * ``claude_cli``: Claude Code CLI (``claude``), signed in with a Claude plan.
@@ -31,7 +31,7 @@ from ..jobs import run_process
 IS_WIN = platform.system() == "Windows"
 IS_MAC = platform.system() == "Darwin"
 
-# Folder where SpecPilot installs the CLIs when the user clicks Install.
+# Folder where AutoQA Studio installs the CLIs when the user clicks Install.
 TOOLS_DIR = Path(os.environ.get("SPECPILOT_TOOLS_DIR", str(Path.home() / ".specpilot" / "tools")))
 
 CLIS: dict[str, dict] = {
@@ -142,7 +142,7 @@ def _open_terminal(command: list[str], provider: str) -> bool:
             subprocess.Popen(["osascript", "-e", f'tell application "Terminal" to do script "{script}"', "-e", 'tell application "Terminal" to activate'])
             return True
         if IS_WIN:
-            subprocess.Popen(["cmd", "/c", "start", "SpecPilot sign-in", "cmd", "/k", exe_line], env=_env(provider))
+            subprocess.Popen(["cmd", "/c", "start", "AutoQA Studio sign-in", "cmd", "/k", exe_line], env=_env(provider))
             return True
         for term in ("x-terminal-emulator", "gnome-terminal", "konsole", "xfce4-terminal", "xterm"):
             t = shutil.which(term)

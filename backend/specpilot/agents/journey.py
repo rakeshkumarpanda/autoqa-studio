@@ -6,7 +6,7 @@ on production), this module goes further: it starts from a screen whose main but
 is irreversible (checkout, payment, place order), fills every field, picks a payment
 option, presses the forward button and keeps going until it reaches a confirmation
 screen. Card fields get the sandbox test card saved for the environment. Every step is
-recorded so SpecPilot can write an end-to-end manual case and an automated script.
+recorded so AutoQA Studio can write an end-to-end manual case and an automated script.
 
 Values are never logged. Card values are recorded only as environment variable names.
 """

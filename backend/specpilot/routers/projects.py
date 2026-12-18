@@ -354,7 +354,7 @@ def add_env(project_id: int, body: EnvironmentIn, db: Session = Depends(get_db))
     project_or_404(db, project_id)
     host = re.sub(r"^https?://", "", body.base_url).split("/")[0].lower()
     if PROD_HINT.search(host + ".") or any(host.startswith(b) for b in settings.blocked_hosts if b):
-        raise HTTPException(400, f"{host} looks like a production host. SpecPilot runs only on test, QA or staging environments.")
+        raise HTTPException(400, f"{host} looks like a production host. AutoQA Studio runs only on test, QA or staging environments.")
     data = body.model_dump()
     if data["allow_irreversible"] is None:
         data["allow_irreversible"] = default_irreversible(body.kind)

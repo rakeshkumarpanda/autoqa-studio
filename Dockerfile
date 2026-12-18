@@ -1,4 +1,4 @@
-# SpecPilot: one container with the API, the web app and a browser for exploration.
+# AutoQA Studio: one container with the API, the web app and a browser for exploration.
 FROM node:22-bookworm-slim AS web
 WORKDIR /web
 COPY frontend/package.json frontend/package-lock.json* ./

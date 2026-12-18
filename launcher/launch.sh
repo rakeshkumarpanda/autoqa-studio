@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# SpecPilot launcher for macOS and Linux.
+# AutoQA Studio launcher for macOS and Linux.
 # First run: installs a private Python, the app's packages and a browser (a few minutes).
-# Every run: starts SpecPilot and the demo app, then opens the browser.
+# Every run: starts AutoQA Studio and the demo app, then opens the browser.
 # Nothing is installed system-wide. Everything lives in ~/.specpilot.
 set -uo pipefail
 
@@ -12,7 +12,7 @@ mkdir -p "$SP_HOME/bin" "$LOGS"
 
 say() { printf '\n==> %s\n' "$1"; }
 fail() {
-  printf '\nSpecPilot could not start: %s\n' "$1"
+  printf '\nAutoQA Studio could not start: %s\n' "$1"
   printf 'Logs are in %s\n' "$LOGS"
   printf '\nPress Enter to close this window.'
   read -r _
@@ -26,13 +26,13 @@ open_browser() {
 healthy() { curl -fsS --max-time 2 "http://localhost:$1/api/health" 2>/dev/null | grep -q '"ok":true'; }
 port_free() { ! (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 
-echo "SpecPilot"
+echo "AutoQA Studio"
 echo "---------"
 
 # Already running: just open it.
 for p in 8000 8010 8011 8012 8013; do
   if healthy "$p"; then
-    say "SpecPilot is already running. Opening http://localhost:$p"
+    say "AutoQA Studio is already running. Opening http://localhost:$p"
     open_browser "http://localhost:$p"
     exit 0
   fi
@@ -48,12 +48,12 @@ if [ -z "$UV" ]; then
   UV="$SP_HOME/bin/uv"
 fi
 
-# 2. Python and SpecPilot packages. Reinstalled only when requirements change.
+# 2. Python and AutoQA Studio packages. Reinstalled only when requirements change.
 VENV="$SP_HOME/venv"
 REQ="$APP_DIR/backend/requirements.txt"
 STAMP="$VENV/.installed-$(cksum <"$REQ" | cut -d' ' -f1)"
 if [ ! -f "$STAMP" ]; then
-  say "Installing SpecPilot. The first run takes a few minutes."
+  say "Installing AutoQA Studio. The first run takes a few minutes."
   [ -x "$VENV/bin/python" ] || "$UV" venv --python ">=3.11,<3.14" "$VENV" >"$LOGS/install.log" 2>&1 || fail "could not set up Python."
   VIRTUAL_ENV="$VENV" "$UV" pip install -r "$REQ" pytest pytest-playwright selenium requests python-dotenv >>"$LOGS/install.log" 2>&1 \
     || fail "could not install the packages."
@@ -79,7 +79,7 @@ if [ ! -f "$APP_DIR/frontend/dist/index.html" ]; then
   (cd "$APP_DIR/frontend" && npm install && npm run build) >"$LOGS/build-web.log" 2>&1 || fail "could not build the web app."
 fi
 
-# 5. Start SpecPilot on the first free port, and the demo app on 8001.
+# 5. Start AutoQA Studio on the first free port, and the demo app on 8001.
 PORT=""
 for p in 8000 8010 8011 8012 8013; do port_free "$p" && { PORT="$p"; break; }; done
 [ -n "$PORT" ] || fail "ports 8000 and 8010 to 8013 are all in use."
@@ -95,7 +95,7 @@ fi
 SP_PID=$!
 trap 'kill $SP_PID $DEMO_PID 2>/dev/null; exit 0' EXIT INT TERM HUP
 
-say "Starting SpecPilot"
+say "Starting AutoQA Studio"
 for _ in $(seq 1 60); do
   healthy "$PORT" && break
   kill -0 "$SP_PID" 2>/dev/null || fail "the server stopped while starting. See specpilot.log."
@@ -106,12 +106,12 @@ healthy "$PORT" || fail "the server did not answer within 60 seconds."
 open_browser "$URL"
 cat <<MSG
 
-SpecPilot is running at $URL
+AutoQA Studio is running at $URL
 Demo insurance app: http://localhost:8001 (user demo, password demo-pass-123)
 Demo files to upload: $APP_DIR/demo/docs
 Demo dev repo URL: file://$APP_DIR/demo/acme_motor
 Your data is kept in $SP_HOME/data
 
-Keep this window open while you use SpecPilot. Close it to stop SpecPilot.
+Keep this window open while you use AutoQA Studio. Close it to stop AutoQA Studio.
 MSG
 wait "$SP_PID"

@@ -1,4 +1,4 @@
-"""Motor premium rating for ABC Insurance (demo code with planted bugs for SpecPilot to find)."""
+"""Motor premium rating for ABC Insurance (demo code with planted bugs for AutoQA Studio to find)."""
 
 BASE_RATE = 0.035  # 3.5 percent of vehicle value
 THIRD_PARTY_FACTOR = 0.6

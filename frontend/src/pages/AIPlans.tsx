@@ -13,7 +13,7 @@ export default function AIPlans({ onChange }: { onChange?: () => void }) {
   return (
     <Card title="Sign in with your AI plan">
       <p className="muted">
-        Pick one and sign in with the account you already pay for. Your browser opens the provider's own sign-in page. SpecPilot never sees your password or a key. Each call runs with tools turned off, so the AI can only answer, not run commands. If none is chosen, SpecPilot uses the free built-in rule engine.
+        Pick one and sign in with the account you already pay for. Your browser opens the provider's own sign-in page. AutoQA Studio never sees your password or a key. Each call runs with tools turned off, so the AI can only answer, not run commands. If none is chosen, AutoQA Studio uses the free built-in rule engine.
       </p>
       <div className="grid3">
         {plans?.map((p) => <PlanCard key={p.id} plan={p} onChange={refresh} />)}

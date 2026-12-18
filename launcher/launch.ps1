@@ -1,6 +1,6 @@
-# SpecPilot launcher for Windows.
+# AutoQA Studio launcher for Windows.
 # First run: installs a private Python, the app's packages and a browser (a few minutes).
-# Every run: starts SpecPilot and the demo app, then opens the browser.
+# Every run: starts AutoQA Studio and the demo app, then opens the browser.
 # Nothing is installed system-wide. Everything lives in %USERPROFILE%\.specpilot.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -12,7 +12,7 @@ New-Item -ItemType Directory -Force -Path (Join-Path $SpHome 'bin'), $Logs | Out
 
 function Say($m) { Write-Host "`n==> $m" -ForegroundColor Cyan }
 function Fail($m) {
-  Write-Host "`nSpecPilot could not start: $m" -ForegroundColor Red
+  Write-Host "`nAutoQA Studio could not start: $m" -ForegroundColor Red
   Write-Host "Logs are in $Logs"
   Read-Host "`nPress Enter to close this window" | Out-Null
   exit 1
@@ -25,12 +25,12 @@ function PortFree($port) {
   try { $c.Connect('127.0.0.1', $port); $c.Close(); $false } catch { $true }
 }
 
-Write-Host "SpecPilot`n---------"
+Write-Host "AutoQA Studio`n---------"
 $Ports = 8000, 8010, 8011, 8012, 8013
 
 foreach ($p in $Ports) {
   if (Healthy $p) {
-    Say "SpecPilot is already running. Opening http://localhost:$p"
+    Say "AutoQA Studio is already running. Opening http://localhost:$p"
     Start-Process "http://localhost:$p"
     exit 0
   }
@@ -52,14 +52,14 @@ if (-not (Test-Path $Uv)) {
   }
 }
 
-# 2. Python and SpecPilot packages. Reinstalled only when requirements change.
+# 2. Python and AutoQA Studio packages. Reinstalled only when requirements change.
 $Venv = Join-Path $SpHome 'venv'
 $Py = Join-Path $Venv 'Scripts\python.exe'
 $Req = Join-Path $AppDir 'backend\requirements.txt'
 $Hash = (Get-FileHash $Req -Algorithm SHA256).Hash.Substring(0, 12)
 $Stamp = Join-Path $Venv ".installed-$Hash"
 if (-not (Test-Path $Stamp)) {
-  Say 'Installing SpecPilot. The first run takes a few minutes.'
+  Say 'Installing AutoQA Studio. The first run takes a few minutes.'
   $log = Join-Path $Logs 'install.log'
   if (-not (Test-Path $Py)) {
     & $Uv venv --python '>=3.11,<3.14' $Venv *> $log
@@ -100,7 +100,7 @@ if (-not (Test-Path (Join-Path $AppDir 'frontend\dist\index.html'))) {
   if (-not $ok) { Fail 'could not build the web app.' }
 }
 
-# 5. Start SpecPilot on the first free port, and the demo app on 8001.
+# 5. Start AutoQA Studio on the first free port, and the demo app on 8001.
 $Port = $Ports | Where-Object { PortFree $_ } | Select-Object -First 1
 if (-not $Port) { Fail 'ports 8000 and 8010 to 8013 are all in use.' }
 $Url = "http://localhost:$Port"
@@ -117,7 +117,7 @@ $sp = Start-Process -FilePath $Py -ArgumentList '-m', 'uvicorn', 'specpilot.main
   -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $Logs 'specpilot.log') -RedirectStandardError (Join-Path $Logs 'specpilot.err.log')
 
 try {
-  Say 'Starting SpecPilot'
+  Say 'Starting AutoQA Studio'
   $up = $false
   for ($i = 0; $i -lt 60; $i++) {
     if (Healthy $Port) { $up = $true; break }
@@ -127,13 +127,13 @@ try {
   if (-not $up) { Fail 'the server did not start. See specpilot.err.log.' }
   Start-Process $Url
   Write-Host ""
-  Write-Host "SpecPilot is running at $Url" -ForegroundColor Green
+  Write-Host "AutoQA Studio is running at $Url" -ForegroundColor Green
   Write-Host "Demo insurance app: http://localhost:8001 (user demo, password demo-pass-123)"
   Write-Host "Demo files to upload: $(Join-Path $AppDir 'demo\docs')"
   Write-Host "Demo dev repo URL: file:///$((Join-Path $AppDir 'demo\acme_motor') -replace '\\','/')"
   Write-Host "Your data is kept in $(Join-Path $SpHome 'data')"
   Write-Host ""
-  Write-Host "Keep this window open while you use SpecPilot. Press Ctrl+C or close it to stop SpecPilot."
+  Write-Host "Keep this window open while you use AutoQA Studio. Press Ctrl+C or close it to stop AutoQA Studio."
   Wait-Process -Id $sp.Id
 } finally {
   foreach ($p in @($sp, $demo)) { if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } }

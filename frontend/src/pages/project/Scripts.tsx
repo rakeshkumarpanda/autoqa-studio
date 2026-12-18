@@ -7,7 +7,7 @@ export default function Scripts({ project, reload }: TabProps) {
   const url = `${P(project.id)}/scripts`;
   const { data: scripts, reload: reloadScripts } = useData<any[]>(url);
   const [open, setOpen] = useState<any | null>(null);
-  const [pr, setPr] = useState({ title: 'SpecPilot: generated page objects and tests', branch: '' });
+  const [pr, setPr] = useState({ title: 'AutoQA Studio: generated page objects and tests', branch: '' });
   const [prResult, setPrResult] = useState<{ url: string; branch: string } | null>(null);
   const [err, setErr] = useState('');
   const [dry, setDry] = useState<any>(null);

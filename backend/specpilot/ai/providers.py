@@ -227,13 +227,13 @@ class OpenAICompatibleProvider(Provider):
 class CopilotProvider(Provider):
     """GitHub Copilot through the GitHub Copilot SDK (public preview).
 
-    The API key here is the user's GitHub user token from the SpecPilot GitHub
+    The API key here is the user's GitHub user token from the AutoQA Studio GitHub
     App sign-in (gho_, ghu_ or github_pat_). Classic ghp_ tokens are refused.
     Built-in SDK tools (files, shell, web) are turned off: the session gets an
     empty tool list so the model can only answer the prompt.
     """
 
-    paid = False  # billed to the user's Copilot plan, not per token by SpecPilot
+    paid = False  # billed to the user's Copilot plan, not per token by AutoQA Studio
 
     def _token(self) -> str:
         token = self.api_key or ""

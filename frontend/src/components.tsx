@@ -119,7 +119,7 @@ export function JobStatus({ job }: { job: Job }) {
   const active = job.status === 'running' || job.status === 'queued' || job.status === 'waiting';
   const cls = job.status === 'failed' ? 'error' : job.status === 'done' ? 'ok' : job.status === 'waiting' ? 'warn-text' : 'muted';
   const cancel = async () => {
-    if (!window.confirm('Cancel this task? SpecPilot stops it and undoes everything it changed, so the project goes back to where it was before you started.')) return;
+    if (!window.confirm('Cancel this task? AutoQA Studio stops it and undoes everything it changed, so the project goes back to where it was before you started.')) return;
     setErr('');
     setStopping(true);
     try {

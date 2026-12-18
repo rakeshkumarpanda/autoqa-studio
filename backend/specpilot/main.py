@@ -1,4 +1,4 @@
-"""SpecPilot API server.
+"""AutoQA Studio API server.
 
 Run with: uvicorn specpilot.main:app --host 0.0.0.0 --port 8000
 The built web app (frontend/dist) is served from the same port.
@@ -37,7 +37,7 @@ class MaskingFilter(logging.Filter):
 for h in logging.getLogger().handlers:
     h.addFilter(MaskingFilter())
 
-app = FastAPI(title="SpecPilot", version=__version__, description="AI end-to-end QA workflow platform")
+app = FastAPI(title="AutoQA Studio", version=__version__, description="AI end-to-end QA workflow platform")
 app.add_middleware(CORSMiddleware, allow_origins=os.environ.get("SPECPILOT_CORS", "http://localhost:5173").split(","), allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 
 

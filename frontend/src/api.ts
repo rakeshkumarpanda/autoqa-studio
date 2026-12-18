@@ -1,4 +1,4 @@
-// Small typed client for the SpecPilot API. Every call goes to the same origin (/api).
+// Small typed client for the AutoQA Studio API. Every call goes to the same origin (/api).
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {

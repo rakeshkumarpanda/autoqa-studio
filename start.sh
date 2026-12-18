@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Start SpecPilot on http://localhost:8000 (and the demo app on :8001 with --demo).
+# Start AutoQA Studio on http://localhost:8000 (and the demo app on :8001 with --demo).
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -21,5 +21,5 @@ fi
 
 export SPECPILOT_ALLOW_LOCAL_REPOS="${SPECPILOT_ALLOW_LOCAL_REPOS:-1}"
 cd backend
-echo "SpecPilot: http://localhost:8000"
+echo "AutoQA Studio: http://localhost:8000"
 exec uvicorn specpilot.main:app --port 8000

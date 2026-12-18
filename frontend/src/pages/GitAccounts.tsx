@@ -41,7 +41,7 @@ export default function GitAccountsPage() {
             <input value={host} onChange={(e) => setHost(e.target.value)} />
           </Field>
         )}
-        <p className="muted small">An administrator registers SpecPilot as an OAuth app with each provider once. Hover a disabled button to see the callback URL to register.</p>
+        <p className="muted small">An administrator registers AutoQA Studio as an OAuth app with each provider once. Hover a disabled button to see the callback URL to register.</p>
       </Card>
       <Card title="Or add a fine-grained token">
         <div className="grid3">

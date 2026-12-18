@@ -1,4 +1,4 @@
-"""Acme Motor Quote: a small demo insurance web app and API for trying SpecPilot end to end.
+"""Acme Motor Quote: a small demo insurance web app and API for trying AutoQA Studio end to end.
 
 Run: uvicorn app:app --port 8001   (from this folder)
 Demo login: demo / demo-pass-123. Set DEMO_TOTP_SECRET to add an OTP step.

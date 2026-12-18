@@ -1,6 +1,6 @@
-# SpecPilot QA
+# AutoQA Studio
 
-SpecPilot turns requirement documents and source code into reviewed test cases and working automation scripts, runs them, and explains every failure. A person approves the output at five review gates. It follows the plan in [docs/SpecPilot_Project_Plan.md](docs/SpecPilot_Project_Plan.md).
+AutoQA Studio turns requirement documents and source code into reviewed test cases and working automation scripts, runs them, and explains every failure. A person approves the output at five review gates. It follows the plan in [docs/SpecPilot_Project_Plan.md](docs/SpecPilot_Project_Plan.md).
 
 ## What it does
 
@@ -22,15 +22,15 @@ No Terminal commands needed. Download the code (green Code button, then Download
 
 | System | Double-click |
 | --- | --- |
-| macOS | `SpecPilot.command` |
-| Windows | `SpecPilot.bat` |
-| Linux | `SpecPilot-Linux.sh` |
+| macOS | `AutoQAStudio.command` |
+| Windows | `AutoQAStudio.bat` |
+| Linux | `AutoQAStudio-Linux.sh` |
 
-The first run installs everything SpecPilot needs in the background (a private copy of Python, the packages and a test browser). This takes a few minutes and needs internet. Later runs start in seconds. When it is ready, SpecPilot opens in your browser at http://localhost:8000, and the demo insurance app runs on http://localhost:8001. Keep the launcher window open while you work. Close it to stop SpecPilot.
+The first run installs everything AutoQA Studio needs in the background (a private copy of Python, the packages and a test browser). This takes a few minutes and needs internet. Later runs start in seconds. When it is ready, AutoQA Studio opens in your browser at http://localhost:8000, and the demo insurance app runs on http://localhost:8001. Keep the launcher window open while you work. Close it to stop AutoQA Studio.
 
 Nothing is installed system-wide. The private Python, logs and your data live in `~/.specpilot` (on Windows `%USERPROFILE%\.specpilot`). Delete that folder to remove everything.
 
-First run on macOS: the Mac may say it cannot check the file for malicious software, because the launcher is not signed by Apple. Right-click `SpecPilot.command`, choose Open, then Open again. You only do this once.
+First run on macOS: the Mac may say it cannot check the file for malicious software, because the launcher is not signed by Apple. Right-click `AutoQAStudio.command`, choose Open, then Open again. You only do this once.
 
 First run on Windows: if SmartScreen shows "Windows protected your PC", choose More info, then Run anyway.
 
@@ -55,7 +55,7 @@ The demo app is a motor insurance quote form with sign-in. Its rating code has t
 4. Code review: Review the dev code. Both planted bugs appear as calculation differences.
 5. Test cases: Generate, select all, Approve. Try Export to Excel and Import to see the review round trip.
 6. Framework: start the wizard, for example Playwright with Python, save and confirm.
-7. Exploration: Start exploration. SpecPilot signs in and records the quote page.
+7. Exploration: Start exploration. AutoQA Studio signs in and records the quote page.
 8. Scripts: Generate scripts, then Approve all drafts (or download the zip).
 9. Runs: choose LOCAL, untick Install dependencies if they are already installed, Run tests.
 
@@ -63,7 +63,7 @@ You should see about 120 tests. The two rate manual worked examples that hit the
 
 ## AI providers
 
-SpecPilot works without any AI using its built-in rule engine. To use a model, open AI providers and models and add a connection:
+AutoQA Studio works without any AI using its built-in rule engine. To use a model, open AI providers and models and add a connection:
 
 - Anthropic Claude with your API key
 - OpenAI, Google Gemini, Groq, OpenRouter, Mistral or DeepSeek with your API key

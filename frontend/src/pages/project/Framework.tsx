@@ -25,7 +25,7 @@ export default function Framework({ project, reload }: TabProps) {
   return (
     <>
       <Gate name="G3 Framework confirmation" passed={project.state!.G3.passed}>
-        Confirm the framework SpecPilot will write code for. With a QA repo, the profile comes from analysing your existing framework. Without one, choose a new framework in the wizard.
+        Confirm the framework AutoQA Studio will write code for. With a QA repo, the profile comes from analysing your existing framework. Without one, choose a new framework in the wizard.
       </Gate>
       <div style={{ height: 12 }} />
       {fp ? (

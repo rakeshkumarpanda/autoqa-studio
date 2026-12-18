@@ -6,13 +6,13 @@ type Section = { id: string; title: string; where: string; steps: string[] };
 const SECTIONS: Section[] = [
   {
     id: 'start',
-    title: '1. Start SpecPilot',
+    title: '1. Start AutoQA Studio',
     where: 'Your computer',
     steps: [
-      'Double-click SpecPilot.command on Mac, SpecPilot.bat on Windows or SpecPilot-Linux.sh on Linux.',
+      'Double-click AutoQAStudio.command on Mac, AutoQAStudio.bat on Windows or AutoQAStudio-Linux.sh on Linux.',
       'The first start installs what it needs in the background. This takes a few minutes once.',
-      'Your browser opens SpecPilot at http://localhost:8000 by itself.',
-      'To stop SpecPilot, close the window that the launcher opened.',
+      'Your browser opens AutoQA Studio at http://localhost:8000 by itself.',
+      'To stop AutoQA Studio, close the window that the launcher opened.',
     ],
   },
   {
@@ -20,11 +20,11 @@ const SECTIONS: Section[] = [
     title: '2. Connect an AI (optional)',
     where: 'Left menu > AI providers and models',
     steps: [
-      'Without an AI, SpecPilot uses its free built-in rule engine. Everything still works.',
+      'Without an AI, AutoQA Studio uses its free built-in rule engine. Everything still works.',
       'In "Sign in with your AI plan", pick Claude, ChatGPT or Gemini.',
       'If the card says Not installed, click Install and wait about a minute, then click Check again.',
       'Click Connect. Your browser opens the provider\u2019s own sign-in page. Sign in with the plan you already pay for.',
-      'Back in SpecPilot, click Check again. The card shows Ready.',
+      'Back in AutoQA Studio, click Check again. The card shows Ready.',
       'Choose Model and Effort, then click Use this. A quick test confirms the connection.',
       'To use an API key, GitHub Copilot, OpenRouter, Ollama or a company model instead, fill in "Other connections" lower on the same page.',
     ],
@@ -35,7 +35,7 @@ const SECTIONS: Section[] = [
     where: 'Left menu > Git accounts',
     steps: [
       'Use "Sign in with OAuth" for GitHub, GitLab or Bitbucket, or add a fine-grained token.',
-      'SpecPilot uses this to read the dev repo, read your existing QA framework and open pull requests.',
+      'AutoQA Studio uses this to read the dev repo, read your existing QA framework and open pull requests.',
     ],
   },
   {
@@ -51,12 +51,12 @@ const SECTIONS: Section[] = [
   },
   {
     id: 'inputs',
-    title: '5. Give SpecPilot its inputs',
+    title: '5. Give AutoQA Studio its inputs',
     where: 'Project > Inputs tab',
     steps: [
       'Documents: click "Add requirement documents" (PDF, Word, Excel, Markdown or text). Pricing products can also use "Add rate table".',
       'Repositories: paste the dev repo URL with role "dev", or your existing QA framework repo with role "qa", then click "Add and index".',
-      'Test environments (allowlist): click "Add environment", enter a name and the Base URL of the test site. SpecPilot never visits a site that is not on this list, and never production.',
+      'Test environments (allowlist): click "Add environment", enter a name and the Base URL of the test site. AutoQA Studio never visits a site that is not on this list, and never production.',
       'On that environment, click "Set test account", enter the Username and Password, choose the OTP method if the site sends a code, then click "Save account". The details are encrypted and never sent to the AI.',
       'Full journey: the "Full journey" switch on each environment lets exploration and tests finish the whole flow, such as placing an order and reaching the confirmation page. It is on by default for test, QA and dev, off for staging and UAT, and never allowed on production.',
       'Test card: for payment steps, enter a sandbox test card (for example 4242 4242 4242 4242) with expiry, CVV and name on card in the same form. Real cards are refused. Card values are encrypted and reach the tests only as SP_CARD_* variables.',
@@ -70,14 +70,14 @@ const SECTIONS: Section[] = [
     title: '6. Generate test cases in one click',
     where: 'Project > Inputs tab > Generate test cases (bottom of the page)',
     steps: [
-      'SpecPilot picks the source in this order: 1. requirement documents, 2. the dev repo implementation, 3. exploring the running app with the test account.',
+      'AutoQA Studio picks the source in this order: 1. requirement documents, 2. the dev repo implementation, 3. exploring the running app with the test account.',
       'The box above the button says which source it will use.',
       'For exploration, set "Most pages to visit" (25 by default). The browser signs in, follows menus and links, and records every screen.',
       'Leave "Use the three-agent panel" ticked when an AI is connected. Three AI testers work on your app: a functional analyst (business rules, flows, data), an adversarial tester (invalid and malicious input, boundaries, sessions, security) and a user advocate (usability, accessibility, error messages, devices). Each proposes scenarios the others missed, then they review each other and reject wrong or duplicate ones. The built-in rules always stay as the base, so the panel only adds coverage.',
       'Leave "Create the test cases right away" ticked to get requirements and test cases together. Untick it to review the requirements first.',
       'Each test case found by the panel says which agent found it in its comments.',
       'Click "Generate test cases" and watch the progress bar. When it finishes, use the link to open the test cases.',
-      'To stop a long task, click Cancel next to its progress bar. SpecPilot stops the task and undoes what it changed: requirements, test cases, explored pages, generated script files and a half-finished test run. The project goes back to the stage it was in before. Actions already done on the test site itself, such as an order placed during Full journey, cannot be undone there.',
+      'To stop a long task, click Cancel next to its progress bar. AutoQA Studio stops the task and undoes what it changed: requirements, test cases, explored pages, generated script files and a half-finished test run. The project goes back to the stage it was in before. Actions already done on the test site itself, such as an order placed during Full journey, cannot be undone there.',
     ],
   },
   {
@@ -109,7 +109,7 @@ const SECTIONS: Section[] = [
     title: '9. Code review (optional, needs the dev repo)',
     where: 'Project > Code review tab',
     steps: [
-      'Click "Review the dev code". SpecPilot compares the code with the approved requirements.',
+      'Click "Review the dev code". AutoQA Studio compares the code with the approved requirements.',
       'Each mismatch appears under "Suspected defects" for you to confirm or dismiss.',
     ],
   },
@@ -118,7 +118,7 @@ const SECTIONS: Section[] = [
     title: '10. Choose the automation framework (gate G3)',
     where: 'Project > Framework (G3) tab',
     steps: [
-      'If you added a QA repo, SpecPilot reads it and reuses its structure, base classes and utilities.',
+      'If you added a QA repo, AutoQA Studio reads it and reuses its structure, base classes and utilities.',
       'Otherwise use the "New framework wizard": pick the Tool, language, Build tool, Test runner and Base package.',
       'Click "Confirm framework". Every generated framework follows widely used industry conventions and includes STANDARDS.md.',
     ],
@@ -182,7 +182,7 @@ const SECTIONS: Section[] = [
 export default function HelpPage() {
   return (
     <>
-      <h1>How to use SpecPilot</h1>
+      <h1>How to use AutoQA Studio</h1>
       <p className="muted">Follow the steps in order. Each step says where to click. You can come back here any time from "How to use" in the left menu.</p>
       <div className="card">
         <strong>Quick path with only an app URL and a login</strong>
@@ -217,7 +217,7 @@ export default function HelpPage() {
 
 const SEEN_KEY = 'specpilot.helpSeen.v1';
 
-/** Shown once on the home screen the first time SpecPilot opens. */
+/** Shown once on the home screen the first time AutoQA Studio opens. */
 export function FirstRunPopup() {
   const [open, setOpen] = useState(false);
   useEffect(() => {
@@ -235,8 +235,8 @@ export function FirstRunPopup() {
   return (
     <div className="modal-back" role="dialog" aria-modal="true" aria-labelledby="welcome-title">
       <div className="modal">
-        <h2 id="welcome-title" style={{ marginTop: 0 }}>Welcome to SpecPilot</h2>
-        <p>SpecPilot turns your requirements, code or running app into test cases, automation scripts and test runs. Here is where each job happens:</p>
+        <h2 id="welcome-title" style={{ marginTop: 0 }}>Welcome to AutoQA Studio</h2>
+        <p>AutoQA Studio turns your requirements, code or running app into test cases, automation scripts and test runs. Here is where each job happens:</p>
         <ul className="help-list">
           <li>Left menu &gt; Projects: create and open projects.</li>
           <li>Left menu &gt; AI providers and models: sign in with Claude, ChatGPT or Gemini (optional).</li>

@@ -49,7 +49,7 @@ function Documents({ project, reload }: TabProps) {
       }
     >
       <p className="muted small">Supported: PDF, Word, Excel, Markdown and text. Postman secrets are masked on upload and never written into generated code.</p>
-      {docs && docs.filter((d) => d.role !== 'template').length === 0 && <Empty>No documents yet. Without documents, SpecPilot can derive requirements from the dev repo. Those are labelled DERIVED.</Empty>}
+      {docs && docs.filter((d) => d.role !== 'template').length === 0 && <Empty>No documents yet. Without documents, AutoQA Studio can derive requirements from the dev repo. Those are labelled DERIVED.</Empty>}
       {docs && docs.filter((d) => d.role !== 'template').length > 0 && (
         <div className="table-wrap">
           <table>
@@ -372,13 +372,13 @@ function TemplateMapping({ project, reload }: TabProps) {
         <p className="muted small">Without a template, exports use the default 16-column layout: {TEMPLATE_COLUMNS.join(', ')}.</p>
       ) : (
         <>
-          <p className="muted small">Each column of your template is matched to a SpecPilot field. Check the matches and correct any that are wrong.</p>
+          <p className="muted small">Each column of your template is matched to a AutoQA Studio field. Check the matches and correct any that are wrong.</p>
           <div className="table-wrap">
             <table>
               <thead>
                 <tr>
                   <th>Your column</th>
-                  <th>SpecPilot field</th>
+                  <th>AutoQA Studio field</th>
                 </tr>
               </thead>
               <tbody>
@@ -426,7 +426,7 @@ function GenerateTests({ project, reload }: TabProps) {
   return (
     <Card title="Generate test cases">
       <p className="muted small">
-        SpecPilot picks the source in this order: 1. requirement documents, 2. the dev repo implementation, 3. exploring the running app. It writes the requirements and then the test cases.
+        AutoQA Studio picks the source in this order: 1. requirement documents, 2. the dev repo implementation, 3. exploring the running app. It writes the requirements and then the test cases.
       </p>
       <div className="notice small">{steps[source]}</div>
       <div className="row" style={{ margin: '8px 0' }}>
