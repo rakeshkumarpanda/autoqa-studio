@@ -50,6 +50,7 @@ export default function Runs({ project, reload }: TabProps) {
         </div>
         <JobButton
           label="Run tests"
+          resume={{ projectId: project.id, kind: "execution" }}
           disabled={!f.environment_id || !project.state!.G4.scripts}
           title={!project.state!.G4.scripts ? 'Generate scripts first' : !f.environment_id ? 'Choose an environment' : ''}
           start={async () => {

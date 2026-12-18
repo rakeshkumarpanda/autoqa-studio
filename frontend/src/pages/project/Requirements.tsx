@@ -39,9 +39,9 @@ export default function Requirements({ project, reload }: TabProps) {
         title="Generate"
         actions={
           <>
-            <JobButton label="From documents" start={(c) => api.post(`${url}/generate?source=documents`, { confirmed: c })} onDone={refresh} />
-            <JobButton label="From app exploration (DERIVED)" primary={false} start={(c) => api.post(`${url}/generate?source=exploration`, { confirmed: c })} onDone={refresh} />
-            <JobButton label="Derive from code (DERIVED)" primary={false} start={(c) => api.post(`${url}/generate?source=code`, { confirmed: c })} onDone={refresh} />
+            <JobButton label="From documents" resume={{ projectId: project.id, kind: "requirements_documents" }} start={(c) => api.post(`${url}/generate?source=documents`, { confirmed: c })} onDone={refresh} />
+            <JobButton label="From app exploration (DERIVED)" resume={{ projectId: project.id, kind: "requirements_exploration" }} primary={false} start={(c) => api.post(`${url}/generate?source=exploration`, { confirmed: c })} onDone={refresh} />
+            <JobButton label="Derive from code (DERIVED)" resume={{ projectId: project.id, kind: "requirements_code" }} primary={false} start={(c) => api.post(`${url}/generate?source=code`, { confirmed: c })} onDone={refresh} />
           </>
         }
       >

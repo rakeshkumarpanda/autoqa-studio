@@ -43,7 +43,7 @@ export default function TestCases({ project, reload }: TabProps) {
         title="Design and review"
         actions={
           <>
-            <JobButton label="Generate test cases" disabled={!project.state!.G1.approved} title={project.state!.G1.approved ? '' : 'Approve requirements first (G1)'} start={(c) => api.post(`${url}/generate`, { confirmed: c })} onDone={refresh} />
+            <JobButton label="Generate test cases" resume={{ projectId: project.id, kind: "test_design" }} disabled={!project.state!.G1.approved} title={project.state!.G1.approved ? '' : 'Approve requirements first (G1)'} start={(c) => api.post(`${url}/generate`, { confirmed: c })} onDone={refresh} />
             {cases && cases.length > 0 ? (
               <a href={`${url}/export.xlsx`}>
                 <button>Export to Excel ({cases.length})</button>

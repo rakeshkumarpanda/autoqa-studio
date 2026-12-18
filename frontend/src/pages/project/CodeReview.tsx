@@ -29,7 +29,7 @@ export default function CodeReview({ project, reload }: TabProps) {
         title="Suspected defects"
         actions={
           <>
-            <JobButton label="Review the dev code" disabled={!dev} title={dev ? '' : 'Add a dev repo first'} start={(c) => api.post(`${url}/review-code`, { confirmed: c })} onDone={refresh} />
+            <JobButton label="Review the dev code" resume={{ projectId: project.id, kind: "code_review" }} disabled={!dev} title={dev ? '' : 'Add a dev repo first'} start={(c) => api.post(`${url}/review-code`, { confirmed: c })} onDone={refresh} />
             <a href={`${url}/review.xlsx`}>
               <button>Export for review</button>
             </a>

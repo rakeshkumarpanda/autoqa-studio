@@ -37,6 +37,7 @@ export default function Explore({ project, reload }: TabProps) {
         </div>
         <JobButton
           label="Start exploration"
+          resume={{ projectId: project.id, kind: "exploration" }}
           start={(c) => api.post(`${P(project.id)}/explore`, { ...f, confirmed: c })}
           onDone={(j) => {
             setNotes([...(j.result?.notes || []), ...(j.result?.warnings || [])]);
@@ -54,7 +55,7 @@ export default function Explore({ project, reload }: TabProps) {
           <div className="notice small" style={{ marginTop: 8 }}>
             No requirement documents? Turn the explored pages into requirements (labelled DERIVED). Review and approve them in the Requirements tab, then generate test cases and scripts as usual.
             <div style={{ marginTop: 6 }}>
-              <JobButton label="Generate requirements from these pages" start={(c) => api.post(`${P(project.id)}/requirements/generate?source=exploration`, { confirmed: c })} onDone={() => setNotes(['Requirements created. Open the Requirements tab to review and approve them.'])} />
+              <JobButton label="Generate requirements from these pages" resume={{ projectId: project.id, kind: "requirements_exploration" }} start={(c) => api.post(`${P(project.id)}/requirements/generate?source=exploration`, { confirmed: c })} onDone={() => setNotes(['Requirements created. Open the Requirements tab to review and approve them.'])} />
             </div>
           </div>
         )}

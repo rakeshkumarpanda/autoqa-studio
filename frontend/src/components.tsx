@@ -26,7 +26,7 @@ export function useData<T = any>(url: string | null, deps: unknown[] = []) {
 }
 
 /** Polls a background job until it ends. */
-export function useJob(onDone?: (job: Job) => void) {
+export function useJob(onDone?: (job: Job) => void, resume?: { projectId: number; kind: string | RegExp }) {
   const [job, setJob] = useState<Job | null>(null);
   const timer = useRef<number>();
   const doneRef = useRef(onDone);
@@ -48,6 +48,24 @@ export function useJob(onDone?: (job: Job) => void) {
     poll();
     timer.current = window.setInterval(poll, 1200);
   }, []);
+  // Coming back to a screen: pick up a job of this kind that is still running, so its progress shows again.
+  const resumeKey = resume ? `${resume.projectId}:${String(resume.kind)}` : '';
+  useEffect(() => {
+    if (!resume) return;
+    let cancelled = false;
+    api
+      .get<Job[]>(`/api/projects/${resume.projectId}/jobs`)
+      .then((jobs) => {
+        const k = resume.kind;
+        const running = jobs.find((j) => ['queued', 'running', 'waiting'].includes(j.status) && (typeof k === 'string' ? j.kind === k : k.test(j.kind)));
+        if (running && !cancelled) track(running.id);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resumeKey, track]);
   useEffect(() => () => window.clearInterval(timer.current), []);
   return { job, track, clear: () => setJob(null) };
 }
@@ -63,8 +81,10 @@ export function JobButton(props: {
   disabled?: boolean;
   title?: string;
   primary?: boolean;
+  /** Show the progress of a job of this kind that is already running when the screen opens. */
+  resume?: { projectId: number; kind: string | RegExp };
 }) {
-  const { job, track } = useJob(props.onDone);
+  const { job, track } = useJob(props.onDone, props.resume);
   const [err, setErr] = useState('');
   const busy = !!job && !['done', 'failed'].includes(job.status);
   const go = async (confirmed: boolean) => {

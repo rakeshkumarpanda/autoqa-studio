@@ -97,7 +97,7 @@ function Repositories({ project, reload }: TabProps) {
   const { job, track } = useJob(() => {
     reloadRepos();
     reload();
-  });
+  }, { projectId: project.id, kind: 'index_repo' });
   const add = async () => {
     setErr('');
     if (!/^(https|file):\/\//.test(f.url)) return setErr('Enter an https:// repository URL.');
@@ -444,6 +444,7 @@ function GenerateTests({ project, reload }: TabProps) {
       </div>
       <JobButton
         label="Generate test cases"
+        resume={{ projectId: project.id, kind: "autogen" }}
         start={(c) => api.post(`${P(project.id)}/autogen`, { max_pages: maxPages, auto_approve: autoApprove, panel, confirmed: c })}
         onDone={(j) => { setResult(j.result || null); reload(); }}
       />

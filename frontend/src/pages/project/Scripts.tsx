@@ -43,6 +43,7 @@ export default function Scripts({ project, reload }: TabProps) {
           <>
             <JobButton
               label="Generate scripts"
+              resume={{ projectId: project.id, kind: "script_generation" }}
               disabled={!project.state!.G2.passed || !project.state!.G3.passed}
               title={!project.state!.G2.passed ? 'Finish the test case review first (G2)' : !project.state!.G3.passed ? 'Confirm the framework first (G3)' : ''}
               start={(c) => api.post(`${url}/generate`, { confirmed: c })}
