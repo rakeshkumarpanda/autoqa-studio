@@ -110,3 +110,103 @@ def test_bad_choices_are_refused_clearly(bad):
 def test_wrong_build_tool_falls_back_to_the_default():
     options = BuildOptions(tool="playwright", language="python", build_tool="maven").normalised()
     assert options.build_tool == "pip"
+
+
+# ------------------------------------------------------------------ API and custom mode
+
+def _wait(client, job_id, limit=200):
+    import time
+
+    for _ in range(limit):
+        job = client.get(f"/api/jobs/{job_id}").json()
+        if job["status"] in ("done", "failed"):
+            return job
+        time.sleep(0.05)
+    raise AssertionError("job did not finish")
+
+
+def test_api_options_preview_and_download():
+    from fastapi.testclient import TestClient
+
+    from specpilot.main import app
+
+    with TestClient(app) as c:
+        opts = c.get("/api/framework-builder/options").json()
+        assert "playwright" in opts["tools"] and opts["runners"]
+        body = {"tool": "selenium", "language": "python", "project_name": "my-tests", "ci": ["github"]}
+        prev = c.post("/api/framework-builder/preview", json=body).json()
+        assert "tests/sample_shop/test_shopping.py" in prev["files"] and prev["stack"]
+        one = c.get("/api/framework-builder/preview-file", params={"path": "README.md", "tool": "selenium", "language": "python"}).json()
+        assert "Start here" in one["content"]
+        res = c.post("/api/framework-builder/download", json=body)
+        assert res.status_code == 200 and res.headers["content-type"] == "application/zip"
+        with zipfile.ZipFile(io.BytesIO(res.content)) as archive:
+            assert "my-tests/conftest.py" in archive.namelist()
+        assert c.post("/api/framework-builder/preview", json={"tool": "cypress", "language": "java"}).status_code == 400
+
+
+def test_custom_mode_without_ai_returns_the_standard_framework():
+    from fastapi.testclient import TestClient
+
+    from specpilot.main import app
+
+    with TestClient(app) as c:
+        assert c.post("/api/framework-builder/custom", json={"instructions": "short"}).status_code == 400
+        job_id = c.post("/api/framework-builder/custom", json={
+            "tool": "playwright", "language": "typescript", "project_name": "custom-one",
+            "instructions": "Put page objects under src/screens and add a folder for API tests."}).json()["job_id"]
+        job = _wait(c, job_id)
+        assert job["status"] == "done", job
+        assert not job["result"]["used_ai"] and "standard framework" in job["result"]["summary"]
+        zip_res = c.get(job["result"]["download"])
+        assert zip_res.status_code == 200
+        with zipfile.ZipFile(io.BytesIO(zip_res.content)) as archive:
+            assert "custom-one/playwright.config.ts" in archive.namelist()
+
+
+class _FakeAI:
+    def __init__(self, answer):
+        self.answer = answer
+
+    def is_offline(self, task):
+        return False
+
+    def complete_json(self, task, system, prompt, offline, max_tokens=0):
+        assert "Put pages under screens" in prompt and "README.md" in prompt
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+def test_custom_mode_applies_safe_changes_and_skips_broken_ones():
+    from specpilot.framework_builder.custom import build_custom
+
+    plan = {
+        "summary": "Pages moved to screens.",
+        "move": [{"from": "src/pages", "to": "src/screens"}, {"from": "../etc", "to": "x"}],
+        "write": [
+            {"path": "tests/api/health.spec.ts", "content": "import { test } from '@playwright/test';\ntest('ok', async () => {});\n"},
+            {"path": "package.json", "content": "{ not json"},
+            {"path": "/etc/passwd", "content": "x"},
+            {"path": "src/config/secret.ts", "content": "export const password = 'SuperSecret123';\n"},
+        ],
+        "delete": ["STANDARDS.md"],
+    }
+    result = build_custom({"tool": "playwright", "language": "typescript"}, "Put pages under screens", _FakeAI(plan))
+    files = result.files
+    assert result.used_ai and result.summary == "Pages moved to screens."
+    assert "src/screens/login-page.ts" in files and "src/pages/login-page.ts" not in files
+    assert "tests/api/health.spec.ts" in files
+    assert files["package.json"].startswith("{") and '"scripts"' in files["package.json"]
+    assert "src/config/secret.ts" not in files and "STANDARDS.md" not in files
+    notes = " ".join(result.notes)
+    assert "package.json" in notes and "password" in notes and "unsafe" in notes
+
+
+def test_custom_mode_survives_a_broken_ai():
+    from specpilot.framework_builder.custom import build_custom
+
+    result = build_custom({"tool": "selenium", "language": "java"}, "Put pages under screens", _FakeAI(RuntimeError("model timed out")))
+    assert not result.used_ai and "standard framework" in result.summary
+    assert any("model timed out" in n for n in result.notes)
+    assert any(p.endswith("ShoppingTest.java") for p in result.files)

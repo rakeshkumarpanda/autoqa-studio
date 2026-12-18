@@ -45,6 +45,7 @@ TASKS: dict[str, dict] = {
     "exploration": {"label": "Page exploration and locator naming", "tier": "strong_vision", "effort": "medium", "vision": True},
     "script_generation": {"label": "Script generation", "tier": "strong", "effort": "medium", "vision": False},
     "failure_triage": {"label": "Failure triage", "tier": "strong_vision", "effort": "high", "vision": True},
+    "framework_design": {"label": "Framework design from your description", "tier": "strong", "effort": "high", "vision": False},
 }
 
 OUTPUT_FACTOR = {"low": 0.25, "medium": 0.5, "high": 0.9, "max": 1.4}
