@@ -8,6 +8,7 @@ code references, and must pass gate G1 before test design uses it.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -189,11 +190,13 @@ def _next_keys(db: Session, project_id: int) -> dict[str, int]:
     return counts
 
 
-def save_items(db: Session, project: Project, items: list[dict], derived: bool) -> list[Requirement]:
+def save_items(db: Session, project: Project, items: list[dict], derived: bool, origin: str = "") -> list[Requirement]:
     version = (db.scalar(select(func.max(Requirement.version)).where(Requirement.project_id == project.id)) or 0) + 1
     # Replace earlier drafts of the same origin. Approved and rejected items stay.
     for old in db.scalars(select(Requirement).where(Requirement.project_id == project.id, Requirement.status == "draft", Requirement.derived.is_(derived))):
-        db.delete(old)
+        from_explore = (old.source_ref or "").startswith(EXPLORE_REF)
+        if from_explore == (origin == "exploration"):
+            db.delete(old)
     db.flush()
     counters = _next_keys(db, project.id)
     prefix = {"requirement": "REQ", "business_rule": "BR", "pricing_rule": "PR"}
@@ -215,6 +218,117 @@ def save_items(db: Session, project: Project, items: list[dict], derived: bool) 
         saved.append(req)
     db.flush()
     return saved
+
+
+EXPLORE_REF = "exploration: "
+
+SYSTEM_EXPLORE = """You are a senior QA analyst. There are no requirement documents.
+You get a summary of every screen that an automated browser explored in the application: fields with their HTML rules, buttons, links and API calls.
+Infer the testable behaviour a user and a tester would expect: page purpose, mandatory fields, formats and ranges, choices, navigation, form submission, error handling and API behaviour.
+Describe behaviour in business terms. Only state what the observed screens support. These are DERIVED, so give a confidence from 0 to 1.
+Use the page URL given for each screen as source_ref, prefixed with "exploration: ".
+Output a JSON array of objects with keys: kind (requirement | business_rule), module, feature, title, description, source_ref, confidence."""
+
+
+def _page_title(page) -> str:
+    return (page.name or "").replace("Page", " page").strip() or page.url
+
+
+def offline_from_exploration(pages: list) -> list[dict]:
+    """Rule-based requirements from explored screens: what each field, button and API call implies."""
+    items: list[dict] = []
+    seen_api: set[str] = set()
+    for pg in pages:
+        module = _page_title(pg)
+        ref = f"{EXPLORE_REF}{pg.url}"
+        els = pg.elements or []
+        fields = [e for e in els if e.get("kind") in ("input", "textarea", "select") and e.get("data_type") not in ("submit", "button", "hidden")]
+        actions = [e for e in els if e.get("kind") == "button" and (e.get("label") or "").strip()]
+        links = [e for e in els if e.get("kind") == "link" and (e.get("label") or "").strip()]
+
+        def add(kind, feature, title, desc, conf):
+            items.append({"kind": kind, "module": module, "feature": feature, "title": title, "description": desc, "source_ref": ref, "confidence": conf})
+
+        add("requirement", "Page load", f"{module} opens and shows its controls",
+            f"The screen at {pg.url} loads without errors and shows {len(fields)} input field(s) and {len(actions)} action button(s).", 0.8)
+        for f in fields:
+            label = (f.get("label") or f.get("name") or "field").strip()[:80]
+            if f.get("sensitive"):
+                add("business_rule", label, f"{label} hides what the user types", f"The {label} field masks its value on screen.", 0.7)
+                continue
+            if f.get("required"):
+                add("business_rule", label, f"{label} is mandatory", f"The form cannot be submitted while {label} is empty. A clear message is shown.", 0.8)
+            dt = f.get("data_type", "")
+            if dt in ("email", "url", "tel", "number", "date"):
+                add("business_rule", label, f"{label} accepts only a valid {dt}", f"An invalid {dt} in {label} is rejected with a message.", 0.7)
+            if f.get("min") or f.get("max"):
+                add("business_rule", label, f"{label} must be between {f.get('min') or 'no minimum'} and {f.get('max') or 'no maximum'}",
+                    f"Values below the minimum or above the maximum are rejected. The boundary values themselves are accepted.", 0.75)
+            if f.get("maxlength"):
+                add("business_rule", label, f"{label} allows at most {f['maxlength']} characters", f"Typing more than {f['maxlength']} characters in {label} is not possible or is rejected.", 0.75)
+            if f.get("pattern"):
+                add("business_rule", label, f"{label} must match the expected format", f"Input that does not match the pattern {f['pattern']} is rejected.", 0.7)
+            opts = [o for o in (f.get("options") or []) if str(o).strip()]
+            if f.get("kind") == "select" and opts:
+                shown = ", ".join(str(o) for o in opts[:12])
+                add("business_rule", label, f"{label} offers the listed choices", f"The {label} list offers: {shown}. Each choice can be selected.", 0.7)
+        if fields and actions:
+            main = next((a for a in actions if not a.get("irreversible")), actions[0])
+            add("requirement", "Form submission", f"{module} form submits with valid data",
+                f"Filling every field with valid data and clicking {main.get('label')} completes the action and shows a result or confirmation.", 0.7)
+            add("requirement", "Error handling", f"{module} form shows errors for invalid data",
+                "Submitting with missing or invalid values does not complete the action and shows which field to fix.", 0.65)
+        for a in actions:
+            if a.get("irreversible"):
+                add("business_rule", "Safety", f"{a.get('label')} asks before an irreversible action",
+                    f"Clicking {a.get('label')} asks the user to confirm, because the action cannot be undone.", 0.5)
+        if links:
+            add("requirement", "Navigation", f"Links on {module} open the right screens",
+                "Each link opens its target screen: " + ", ".join(l.get("label", "")[:40] for l in links[:10]) + ".", 0.6)
+        for call in pg.network or []:
+            path = re.sub(r"^https?://[^/]+", "", call.get("url", "")) or "/"
+            key = f"{call.get('method', 'GET')} {path}"
+            if key in seen_api:
+                continue
+            seen_api.add(key)
+            fields_in = ", ".join(list((call.get("request_fields") or {}).keys())[:10])
+            add("requirement", "API", f"API {key} responds successfully",
+                f"The {key} call made by {module} returns a success status" + (f" and accepts the fields {fields_in}." if fields_in else "."), 0.6)
+    return items
+
+
+def run_from_exploration(db: Session, project: Project, ai: AILayer, progress=lambda p, m="": None) -> dict:
+    from ..models import PageObject
+
+    pages = list(db.scalars(select(PageObject).where(PageObject.project_id == project.id).order_by(PageObject.id)))
+    if not pages:
+        raise ValueError("Explore the application first. Open the Exploration tab and click Start exploration.")
+    progress(20, f"Reading {len(pages)} explored screen(s)")
+    items: list[dict] | None = None
+    if not ai.is_offline("test_design"):
+        summary = []
+        for pg in pages:
+            els = [{k: e.get(k) for k in ("label", "kind", "data_type", "required", "min", "max", "maxlength", "pattern", "options", "irreversible") if e.get(k)}
+                   for e in (pg.elements or []) if not e.get("sensitive")]
+            calls = [{"method": c.get("method"), "url": c.get("url"), "fields": list((c.get("request_fields") or {}).keys())} for c in (pg.network or [])]
+            summary.append(json.dumps({"page": _page_title(pg), "url": pg.url, "elements": els, "api_calls": calls})[:12000])
+        found: list[dict] = []
+        for chunk in chunk_text("\n".join(summary), ai.context_limit_chars("test_design", 120_000)):
+            result = ai.complete_json("test_design", SYSTEM_EXPLORE, f"Domain: {project.domain}. App: {project.app_url}\n\n{chunk}", offline=lambda: None)
+            if result is None:
+                found = []
+                break
+            found.extend(result if isinstance(result, list) else result.get("items", []))
+        items = found or None
+    if items is None:
+        items = offline_from_exploration(pages)
+    for it in items:
+        ref = str(it.get("source_ref", ""))
+        if not ref.startswith(EXPLORE_REF):
+            it["source_ref"] = EXPLORE_REF + (ref or project.app_url)
+    progress(80, "Saving requirements")
+    saved = save_items(db, project, items, derived=True, origin="exploration")
+    return {"count": len(saved), "warnings": ai.warnings}
 
 
 def run_from_documents(db: Session, project: Project, ai: AILayer, progress=lambda p, m="": None) -> dict:

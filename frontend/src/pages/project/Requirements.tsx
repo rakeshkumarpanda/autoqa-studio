@@ -40,6 +40,7 @@ export default function Requirements({ project, reload }: TabProps) {
         actions={
           <>
             <JobButton label="From documents" start={(c) => api.post(`${url}/generate?source=documents`, { confirmed: c })} onDone={refresh} />
+            <JobButton label="From app exploration (DERIVED)" primary={false} start={(c) => api.post(`${url}/generate?source=exploration`, { confirmed: c })} onDone={refresh} />
             <JobButton label="Derive from code (DERIVED)" primary={false} start={(c) => api.post(`${url}/generate?source=code`, { confirmed: c })} onDone={refresh} />
           </>
         }
@@ -83,7 +84,7 @@ export default function Requirements({ project, reload }: TabProps) {
           </>
         }
       >
-        {reqs && reqs.length === 0 && <Empty>No requirements yet. Generate them from documents or derive them from code.</Empty>}
+        {reqs && reqs.length === 0 && <Empty>No requirements yet. Generate them from documents, derive them from code, or explore the app first (Exploration tab) and click From app exploration.</Empty>}
         {shown.length > 0 && (
           <div className="table-wrap">
             <table>

@@ -86,12 +86,12 @@ class BulkStatus(BaseModel):
 @router.post("/projects/{project_id}/requirements/generate")
 def gen_requirements(project_id: int, source: str = "documents", body: StartIn | None = None, db: Session = Depends(get_db)):
     p = project_or_404(db, project_id)
-    if source not in ("documents", "code"):
-        raise HTTPException(400, "source must be documents or code")
+    if source not in ("documents", "code", "exploration"):
+        raise HTTPException(400, "source must be documents, code or exploration")
     confirmed = bool(body and body.confirmed)
 
     def work(db, project, ai, ctx):
-        fn = requirements.run_from_documents if source == "documents" else requirements.run_from_code
+        fn = {"documents": requirements.run_from_documents, "code": requirements.run_from_code, "exploration": requirements.run_from_exploration}[source]
         res = fn(db, project, ai, progress_cb(ctx))
         record(db, "requirements_generated", project.id, actor="agent", source=source, count=res["count"])
         return res

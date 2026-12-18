@@ -52,6 +52,14 @@ export default function Explore({ project, reload }: TabProps) {
             ))}
           </div>
         )}
+        {pages && pages.length > 0 && (
+          <div className="notice small" style={{ marginTop: 8 }}>
+            No requirement documents? Turn the explored pages into requirements (labelled DERIVED). Review and approve them in the Requirements tab, then generate test cases and scripts as usual.
+            <div style={{ marginTop: 6 }}>
+              <JobButton label="Generate requirements from these pages" start={(c) => api.post(`${P(project.id)}/requirements/generate?source=exploration`, { confirmed: c })} onDone={() => setNotes(['Requirements created. Open the Requirements tab to review and approve them.'])} />
+            </div>
+          </div>
+        )}
         {project.settings?.login_flow && <p className="small ok">Sign-in steps recorded. Generated tests sign in with credentials from environment variables.</p>}
       </Card>
       <Card title={`Page objects (${pages?.length || 0})`}>

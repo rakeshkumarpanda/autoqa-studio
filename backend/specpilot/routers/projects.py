@@ -167,16 +167,19 @@ def state(db: Session, p: Project) -> dict:
     from ..jobs import live
 
     jobs = [{**to_dict(j), **live(j.id)} for j in db.scalars(select(Job).where(Job.project_id == p.id, Job.status.in_(["queued", "running", "waiting"])))]
-    inputs_ok = bool(docs or dev)
+    from ..models import PageObject
+
+    explored = count(PageObject)
+    inputs_ok = bool(docs or dev or explored)
     errors = []
     if not inputs_ok:
-        errors.append("Add at least one requirement document or a dev repo before test design.")
+        errors.append("Add a requirement document or a dev repo, or explore the application, before test design.")
     if p.app_type in ("api", "both") and not postman:
         errors.append("API testing needs a Postman collection.")
     if p.app_url and not envs:
         errors.append("Add the app URL's environment to the allowlist (test, QA or staging).")
     return {
-        "inputs": {"documents": docs, "dev_repo": bool(dev), "dev_repo_status": dev.status if dev else "", "qa_repo": bool(qa), "qa_repo_status": qa.status if qa else "", "postman": postman, "environments": envs, "ok": inputs_ok, "errors": errors},
+        "inputs": {"documents": docs, "dev_repo": bool(dev), "dev_repo_status": dev.status if dev else "", "qa_repo": bool(qa), "qa_repo_status": qa.status if qa else "", "postman": postman, "environments": envs, "explored_pages": explored, "ok": inputs_ok, "errors": errors},
         "G1": {"total": req_total, "approved": req_approved, "pending": req_draft, "derived_pending": derived_draft, "passed": req_approved > 0 and derived_draft == 0},
         "G2": {"total": tc_total, "decided": tc_decided, "approved": tc_approved, "passed": tc_total > 0 and tc_decided == tc_total and tc_approved > 0},
         "G3": {"profile": bool(fp), "source": fp.source if fp else "", "passed": bool(fp and fp.confirmed)},
