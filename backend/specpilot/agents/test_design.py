@@ -50,6 +50,13 @@ def _case(req: Requirement, test_type: str, title: str, steps: list[tuple[str, s
     }
 
 
+def _yes(value) -> bool:
+    """A model may answer true, "yes", "false" or "no"."""
+    if isinstance(value, str):
+        return value.strip().lower() not in ("false", "no", "n", "0", "manual", "")
+    return bool(value)
+
+
 def _show(value: str) -> str:
     """A typed value as a reader sees it: quotes, with tabs and new lines spelled out."""
     return json.dumps(value, ensure_ascii=False)
@@ -315,9 +322,9 @@ def generate(db: Session, project: Project, ai: AILayer, keys: list[str] | None 
         db.add(TestCase(
             project_id=project.id, key=f"TC-{n:04d}", requirement_key=str(c.get("requirement_key", "")), module=str(c.get("module", ""))[:200],
             feature=str(c.get("feature", ""))[:200], scenario=str(c.get("scenario", ""))[:500], title=str(c.get("title", ""))[:500] or "Untitled",
-            test_type=test_type, technique=str(c.get("technique", ""))[:60], priority=c.get("priority") if c.get("priority") in ("High", "Medium", "Low") else "Medium",
+            test_type=test_type, technique=str(c.get("technique", ""))[:60], priority=str(c.get("priority") or "").strip().capitalize() if str(c.get("priority") or "").strip().capitalize() in ("High", "Medium", "Low") else "Medium",
             preconditions=str(c.get("preconditions", "")), test_data=c["test_data"] if isinstance(c.get("test_data"), str) else json.dumps(c.get("test_data", "")),
-            steps=steps, expected=str(c.get("expected", "")), automation_candidate=bool(c.get("automation_candidate", True)),
+            steps=steps, expected=str(c.get("expected", "")), automation_candidate=_yes(c.get("automation_candidate", True)),
             derived=str(c.get("requirement_key", "")) in derived_keys,
             **({"comments": f"Found by the {c['panel_agent']} agent"} if c.get("panel_agent") else {}),
         ))

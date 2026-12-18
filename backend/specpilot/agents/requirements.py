@@ -15,7 +15,7 @@ from pathlib import Path
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ..ai.layer import AILayer, chunk_text
+from ..ai.layer import AILayer, to_confidence, chunk_text
 from ..ingestion.code_index import SearchIndex, read_snippet
 from ..ingestion.documents import sections_to_text
 from ..ingestion.scoping import scope_filter, summarize_rating_file
@@ -211,7 +211,7 @@ def save_items(db: Session, project: Project, items: list[dict], derived: bool, 
             module=str(it.get("module", ""))[:200], feature=str(it.get("feature", ""))[:200],
             title=str(it.get("title", ""))[:500] or "Untitled", description=str(it.get("description", "")),
             source_ref=str(it.get("source_ref", ""))[:500], derived=derived,
-            confidence=float(it.get("confidence", 1.0 if not derived else 0.5)),
+            confidence=to_confidence(it.get("confidence"), 1.0 if not derived else 0.5),
             status="draft", version=version, details=it.get("details") or {},
         )
         db.add(req)

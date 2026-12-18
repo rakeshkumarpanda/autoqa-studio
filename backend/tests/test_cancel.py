@@ -53,3 +53,13 @@ def test_snapshot_restores_files(tmp_path):
     assert (root / "tests" / "a.py").read_text() == "old"
     assert not (root / "tests" / "b.py").exists()
     assert (root / "node_modules" / "pkg.js").read_text() == "keep"
+
+
+def test_word_confidence_from_a_model_is_converted():
+    from specpilot.ai.layer import to_confidence
+
+    assert to_confidence("high") == 0.85
+    assert to_confidence("80%") == 0.8
+    assert to_confidence(0.7) == 0.7
+    assert to_confidence(None, 0.5) == 0.5
+    assert to_confidence("Medium") == 0.6

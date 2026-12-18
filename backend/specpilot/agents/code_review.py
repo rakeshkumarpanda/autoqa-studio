@@ -14,7 +14,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..ai.layer import AILayer, chunk_text
+from ..ai.layer import AILayer, to_confidence, chunk_text
 from ..ingestion.code_index import SearchIndex, read_snippet, tokens
 from ..ingestion.scoping import scope_filter
 from ..models import Project, Repository, Requirement, SuspectedDefect
@@ -178,7 +178,7 @@ def run(db: Session, project: Project, ai: AILayer, progress=lambda p, m="": Non
         db.add(SuspectedDefect(
             project_id=project.id, key=f"SD-{n:04d}", title=str(fd.get("title", ""))[:500], category=str(fd.get("category", "Requirement mismatch"))[:60],
             file=str(fd.get("file", ""))[:500], line=int(fd.get("line") or 0), rule_ref=str(fd.get("rule_ref", ""))[:200],
-            evidence=mask(str(fd.get("evidence", ""))), severity=str(fd.get("severity", "Medium"))[:10], confidence=float(fd.get("confidence", 0.5)),
+            evidence=mask(str(fd.get("evidence", ""))), severity=str(fd.get("severity", "Medium"))[:10], confidence=to_confidence(fd.get("confidence"), 0.5),
         ))
     db.flush()
     return {"count": len(findings), "warnings": ai.warnings}

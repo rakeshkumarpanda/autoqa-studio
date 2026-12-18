@@ -354,3 +354,27 @@ def chunk_text(text: str, size: int) -> list[str]:
     if cur:
         chunks.append("\n\n".join(cur))
     return chunks
+
+
+WORD_CONFIDENCE = {"very high": 0.95, "high": 0.85, "medium": 0.6, "moderate": 0.6, "low": 0.35, "very low": 0.15}
+
+
+def to_confidence(value, default: float = 0.5) -> float:
+    """A model's confidence as a number from 0 to 1. Models sometimes answer 'high', '80%' or '0.8'."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        v = float(value)
+    else:
+        text = str(value or "").strip().lower()
+        if text in WORD_CONFIDENCE:
+            return WORD_CONFIDENCE[text]
+        import re as _re
+
+        m = _re.search(r"-?\d+(?:\.\d+)?", text)
+        if not m:
+            return default
+        v = float(m.group())
+        if "%" in text:
+            v /= 100
+    if v > 1:
+        v = v / 100 if v <= 100 else 1.0
+    return max(0.0, min(1.0, v))
