@@ -59,6 +59,42 @@ def _match_page(feature: str, pages: list[PageObject]) -> PageObject | None:
     return best
 
 
+def _page_for_case(case: TestCase, req_refs: dict[str, str], pages: list[PageObject]) -> PageObject | None:
+    """Find the explored page a test case belongs to, so its script reuses real locators."""
+    if not pages:
+        return None
+    ref = req_refs.get(case.requirement_key or "", "")
+    if ref.startswith("exploration: "):
+        url = ref[len("exploration: "):].strip()
+        hit = next((p for p in pages if p.url == url), None)
+        if hit:
+            return hit
+    if len(pages) == 1:
+        return pages[0]
+    words = set(tokens(" ".join(filter(None, [case.feature, case.module, case.title]))))
+    scored = sorted(pages, key=lambda p: len(words & set(tokens(p.name + " " + p.url))), reverse=True)
+    return scored[0] if words & set(tokens(scored[0].name + " " + scored[0].url)) else None
+
+
+def ensure_exploration(db: Session, project: Project, ai: AILayer, profile: dict, progress=lambda p, m="": None) -> tuple[list[PageObject], str]:
+    """Reuse the saved exploration. Explore once only when no page has been recorded yet."""
+    pages = list(db.scalars(select(PageObject).where(PageObject.project_id == project.id)))
+    if pages:
+        return pages, f"Reused {len(pages)} page(s) from the earlier exploration. The app was not explored again."
+    from ..models import Environment
+    from . import exploration
+
+    envs = list(db.scalars(select(Environment).where(Environment.project_id == project.id)))
+    url = project.app_url or (envs[0].base_url if envs else "")
+    ok, why, _ = exploration.is_allowed(url, envs) if url else (False, "No app URL", None)
+    if not ok:
+        return [], f"No explored pages, so locators are placeholders. To get real locators, add the app URL as a test environment. ({why})"
+    progress(5, "No saved exploration yet, exploring the app once")
+    exploration.Explorer(db, project, ai, 8, True, False, lambda pct, m="": progress(5 + int(pct * 0.1) if pct >= 0 else pct, m)).run(url, profile)
+    pages = list(db.scalars(select(PageObject).where(PageObject.project_id == project.id)))
+    return pages, f"Explored the app once and saved {len(pages)} page(s). Later script runs reuse them."
+
+
 def syntax_check(path: Path, profile: dict) -> dict:
     """Quick quality gate per file. Returns {ok, tool, message}."""
     lang = profile.get("language")
@@ -128,7 +164,11 @@ def generate(db: Session, project: Project, ai: AILayer, progress=lambda p, m=""
         if not (root / ".specpilot-base").exists():
             shutil.copytree(qa_repo.local_path, root, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git", "node_modules", "target", "build"))
             (root / ".specpilot-base").write_text(qa_repo.url)
-    pages = list(db.scalars(select(PageObject).where(PageObject.project_id == project.id)))
+    pages: list[PageObject] = []
+    if project.app_type in ("web", "both"):
+        pages, note = ensure_exploration(db, project, ai, profile, progress)
+        ai.warnings.append(note)
+        profile["login"] = (project.settings or {}).get("login_flow") or {}
     for po in pages:
         gen = page_object(po.name, po.url, po.elements, profile)
         po.path, po.code = gen.path, gen.code
@@ -137,12 +177,19 @@ def generate(db: Session, project: Project, ai: AILayer, progress=lambda p, m=""
     if project.app_type in ("web", "both"):
         if not cases:
             raise ValueError("No approved test cases. Approve test cases at gate G2 first.")
+        from ..models import Requirement
+
+        req_refs = {r.key: r.source_ref or "" for r in db.scalars(select(Requirement).where(Requirement.project_id == project.id))}
         by_feature: dict[str, list[TestCase]] = {}
+        page_of: dict[str, PageObject | None] = {}
         for c in cases:
-            by_feature.setdefault(c.feature or c.module or "General", []).append(c)
+            po = _page_for_case(c, req_refs, pages)
+            name = po.name if po else (c.feature or c.module or "General")
+            page_of[name] = po
+            by_feature.setdefault(name, []).append(c)
         for i, (feature, group) in enumerate(by_feature.items()):
-            progress(10 + int(60 * i / max(1, len(by_feature))), f"Writing tests for {feature}")
-            po = _match_page(feature, pages)
+            progress(15 + int(55 * i / max(1, len(by_feature))), f"Writing tests for {feature}")
+            po = page_of.get(feature)
             page = {"name": po.name, "url": po.url, "elements": po.elements} if po else {"name": feature, "url": project.app_url or "/", "elements": []}
             if not po:
                 files.append(page_object(feature, project.app_url or "/", [], profile))
