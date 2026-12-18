@@ -37,8 +37,6 @@ export default function Explore({ project, reload }: TabProps) {
         </div>
         <JobButton
           label="Start exploration"
-          disabled={!project.state!.G3.passed}
-          title={project.state!.G3.passed ? '' : 'Confirm the framework first (G3)'}
           start={(c) => api.post(`${P(project.id)}/explore`, { ...f, confirmed: c })}
           onDone={(j) => {
             setNotes([...(j.result?.notes || []), ...(j.result?.warnings || [])]);

@@ -721,3 +721,75 @@ def report_summary(project_id: int, db: Session = Depends(get_db)):
     p = project_or_404(db, project_id)
     last = db.scalar(select(Run).where(Run.project_id == p.id).order_by(Run.id.desc()))
     return {"coverage": reports.coverage(db, p), "defects": reports.defects(db, p), "ai": reports.ai_usage(db, p), "last_run": reports.run_report(db, p, last) if last else None}
+
+
+# ------------------------------------------------------------------ one-click test case generation
+
+
+class AutoGenIn(BaseModel):
+    url: str = ""
+    max_pages: int = Field(8, ge=1, le=50)
+    auto_approve: bool = False
+    confirmed: bool = False
+
+
+@router.post("/projects/{project_id}/autogen")
+def autogen(project_id: int, body: AutoGenIn, db: Session = Depends(get_db)):
+    """Pick the best source and generate requirements, then test cases.
+
+    1. Requirement documents, if any are uploaded.
+    2. Otherwise the dev repo implementation (requirements labelled DERIVED).
+    3. Otherwise explore the running app with the stored test account (DERIVED).
+    Requirements stay drafts for review at G1 unless auto_approve is set.
+    """
+    from ..models import Document, PageObject, Repository, Requirement
+
+    p = project_or_404(db, project_id)
+    docs = db.scalar(select(Document.id).where(Document.project_id == p.id, Document.role.in_(["requirements", "rate_table"])))
+    dev = db.scalar(select(Repository).where(Repository.project_id == p.id, Repository.role == "dev"))
+    source = "documents" if docs else ("code" if dev else "exploration")
+    url = ""
+    if source == "code" and dev.status != "indexed":
+        raise HTTPException(400, f"The dev repo is {dev.status or 'not indexed'} yet. Wait for indexing to finish, then try again.")
+    if source == "exploration":
+        envs = list(db.scalars(select(Environment).where(Environment.project_id == p.id)))
+        url = body.url or p.app_url or (envs[0].base_url if envs else "")
+        if not url:
+            raise HTTPException(400, "No documents, no dev repo and no app URL. Add one of them first.")
+        ok, why, _ = exploration.is_allowed(url, envs)
+        if not ok:
+            raise HTTPException(400, why + " Add the app URL as a test environment in the section above.")
+
+    def work(db, project, ai, ctx):
+        cb = progress_cb(ctx)
+        out = {"source": source}
+        if source == "exploration":
+            cb(5, "Exploring the application")
+            fp = script_gen.active_profile(db, project)
+            ex = exploration.Explorer(db, project, ai, body.max_pages, True, False, lambda pct, m="": cb(5 + int(pct * 0.45) if pct >= 0 else pct, m))
+            res = ex.run(url, fp.data if fp else {})
+            out["pages"] = res.get("pages", 0)
+            out["notes"] = res.get("notes", []) + res.get("warnings", [])
+            if not db.scalar(select(PageObject.id).where(PageObject.project_id == project.id)):
+                raise ValueError("The exploration found no pages. Check the app URL and the test account, then try again.")
+        cb(55, "Writing requirements")
+        fn = {"documents": requirements.run_from_documents, "code": requirements.run_from_code, "exploration": requirements.run_from_exploration}[source]
+        res = fn(db, project, ai, lambda pct, m="": cb(55 + int(pct * 0.2), m))
+        out["requirements"] = res["count"]
+        record(db, "requirements_generated", project.id, actor="agent", source=source, count=res["count"])
+        if not body.auto_approve:
+            out["stage"] = "review_requirements"
+            return out
+        drafts = list(db.scalars(select(Requirement).where(Requirement.project_id == project.id, Requirement.status == "draft")))
+        for r in drafts:
+            r.status = "approved"
+        record(db, "G1_auto_approved", project.id, actor="user", count=len(drafts), source=source)
+        db.flush()
+        cb(80, "Designing test cases")
+        tc = test_design.generate(db, project, ai, progress=lambda pct, m="": cb(80 + int(pct * 0.2), m))
+        record(db, "test_cases_generated", project.id, actor="agent", count=tc["count"])
+        out["test_cases"] = tc["count"]
+        out["stage"] = "review_test_cases"
+        return out
+
+    return {"job_id": run_job("autogen", p.id, work, body.confirmed), "source": source}

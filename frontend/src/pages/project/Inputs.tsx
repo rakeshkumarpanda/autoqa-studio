@@ -1,6 +1,7 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api, P } from '../../api';
-import { Badge, Card, Empty, ErrorText, Field, JobStatus, UploadButton, useData, useJob } from '../../components';
+import { Badge, Card, Empty, ErrorText, Field, JobButton, JobStatus, UploadButton, useData, useJob } from '../../components';
 import type { TabProps } from '../Project';
 
 const TEMPLATE_COLUMNS = [
@@ -15,6 +16,7 @@ export default function Inputs(props: TabProps) {
       <Repositories {...props} />
       <Environments {...props} />
       <TemplateMapping {...props} />
+      <GenerateTests {...props} />
     </>
   );
 }
@@ -347,6 +349,55 @@ function TemplateMapping({ project, reload }: TabProps) {
             <span className="small ok">{msg}</span>
           </div>
         </>
+      )}
+    </Card>
+  );
+}
+
+function GenerateTests({ project, reload }: TabProps) {
+  const st = project.state!.inputs;
+  const source = st.documents > 0 ? 'documents' : st.dev_repo ? 'code' : 'exploration';
+  const [autoApprove, setAutoApprove] = useState(false);
+  const [maxPages, setMaxPages] = useState(8);
+  const [result, setResult] = useState<any>(null);
+  const base = `/projects/${project.id}`;
+  const steps: Record<string, string> = {
+    documents: `Your ${st.documents} requirement document(s) will be used.`,
+    code: `No documents, so the dev repo implementation will be used. Requirements are labelled DERIVED.${st.dev_repo_status && st.dev_repo_status !== 'indexed' ? ` The repo is ${st.dev_repo_status}, so wait for indexing to finish.` : ''}`,
+    exploration: `No documents and no dev repo, so a browser will sign in with the test account above and explore ${project.app_url || 'the app'}. Requirements are labelled DERIVED.`,
+  };
+  return (
+    <Card title="Generate test cases">
+      <p className="muted small">
+        SpecPilot picks the source in this order: 1. requirement documents, 2. the dev repo implementation, 3. exploring the running app. It writes the requirements and then the test cases.
+      </p>
+      <div className="notice small">{steps[source]}</div>
+      <div className="row" style={{ margin: '8px 0' }}>
+        {source === 'exploration' && (
+          <Field label="Most pages to visit">
+            <input type="number" min={1} max={50} value={maxPages} onChange={(e) => setMaxPages(Number(e.target.value) || 8)} />
+          </Field>
+        )}
+        <label className="inline small">
+          <input type="checkbox" checked={autoApprove} onChange={(e) => setAutoApprove(e.target.checked)} /> Approve the requirements automatically and create test cases in one go (skips the G1 review)
+        </label>
+      </div>
+      <JobButton
+        label="Generate test cases"
+        start={(c) => api.post(`${P(project.id)}/autogen`, { max_pages: maxPages, auto_approve: autoApprove, confirmed: c })}
+        onDone={(j) => { setResult(j.result || null); reload(); }}
+      />
+      {result && (
+        <div className="notice small" style={{ marginTop: 8 }}>
+          {result.pages !== undefined && <div>Explored {result.pages} page(s).</div>}
+          <div>Created {result.requirements} requirement(s) from {result.source === 'code' ? 'the dev repo' : result.source}.</div>
+          {result.stage === 'review_requirements' ? (
+            <div>Next: <Link to={`${base}/requirements`}>review and approve them</Link>, then generate test cases on the Test cases tab.</div>
+          ) : (
+            <div>Created {result.test_cases} test case(s). Next: <Link to={`${base}/test-cases`}>review the test cases</Link>.</div>
+          )}
+          {(result.notes || []).map((n: string) => <div key={n} className="muted">{n}</div>)}
+        </div>
       )}
     </Card>
   );
