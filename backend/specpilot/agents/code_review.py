@@ -7,6 +7,7 @@ Every finding stays "suspected" until a person confirms it at gate G5.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -17,8 +18,9 @@ from sqlalchemy.orm import Session
 from ..ai.layer import AILayer, to_confidence, chunk_text
 from ..ingestion.code_index import SearchIndex, read_snippet, tokens
 from ..ingestion.scoping import scope_filter
-from ..models import Project, Repository, Requirement, SuspectedDefect
+from ..models import Project, Repository, Requirement, now
 from ..security import mask
+from .defects import OPEN, Register
 
 SYSTEM = """You are a senior code reviewer and tester. Compare the code with the approved requirements.
 Report only real, evidenced problems: behaviour that differs from a requirement, missing validations,
@@ -151,9 +153,11 @@ def run(db: Session, project: Project, ai: AILayer, progress=lambda p, m="": Non
     reqs = list(db.scalars(select(Requirement).where(Requirement.project_id == project.id, Requirement.status == "approved")))
     if ai.is_offline("defect_review"):
         findings = offline_findings(root, repo.index, predicate, reqs)
+        by_rules = len(findings)
         ai.complete_json("defect_review", "", "", offline=lambda: None)
     else:
         findings = offline_findings(root, repo.index, predicate, reqs)
+        by_rules = len(findings)
         search = SearchIndex(root)
         snippets = []
         seen: set = set()
@@ -169,18 +173,41 @@ def run(db: Session, project: Project, ai: AILayer, progress=lambda p, m="": Non
             progress(20 + int(70 * i / max(1, len(chunks))), f"Reviewing code part {i + 1} of {len(chunks)}")
             res = ai.complete_json("defect_review", SYSTEM, f"Approved requirements:\n{req_text[:60000]}\n\nCode:\n{chunk}", offline=lambda: [])
             findings.extend(res if isinstance(res, list) else (res.get("findings", []) if isinstance(res, dict) else []))
-    for old in db.scalars(select(SuspectedDefect).where(SuspectedDefect.project_id == project.id, SuspectedDefect.status == "suspected", SuspectedDefect.source == "code_review")):
-        db.delete(old)
-    db.flush()
-    n = len(list(db.scalars(select(SuspectedDefect.id).where(SuspectedDefect.project_id == project.id))))
     findings = [fd for fd in findings if isinstance(fd, dict)]
-    for fd in findings:
-        n += 1
+    book = Register(db, project, "code_review", f"Code review of {now():%d %b %Y}")
+    used: dict[str, int] = {}
+    for i, fd in enumerate(findings):
         line_m = re.search(r"\d+", str(fd.get("line") or "0"))
-        db.add(SuspectedDefect(
-            project_id=project.id, key=f"SD-{n:04d}", title=str(fd.get("title", ""))[:500], category=str(fd.get("category", "Requirement mismatch"))[:60],
-            file=str(fd.get("file", ""))[:500], line=int(line_m.group()) if line_m else 0, rule_ref=str(fd.get("rule_ref", ""))[:200],
-            evidence=mask(str(fd.get("evidence", ""))), severity=str(fd.get("severity") or "Medium").strip().capitalize()[:10], confidence=to_confidence(fd.get("confidence"), 0.5),
-        ))
+        fields = {
+            "title": str(fd.get("title", ""))[:500], "category": str(fd.get("category", "Requirement mismatch"))[:60],
+            "file": str(fd.get("file", ""))[:500], "line": int(line_m.group()) if line_m else 0, "rule_ref": str(fd.get("rule_ref", ""))[:200],
+            "evidence": mask(str(fd.get("evidence", ""))), "severity": str(fd.get("severity") or "Medium").strip().capitalize()[:10],
+            "confidence": to_confidence(fd.get("confidence"), 0.5),
+        }
+        if i < by_rules:
+            # The line number moves when code above it changes, so the key uses the code line itself.
+            about = "" if fields["category"] == "Calculation difference" else fields["evidence"]
+            base = "rule:" + hashlib.sha256("|".join((fields["file"], fields["rule_ref"], re.sub(r"\d+(\.\d+)?", "#", fields["title"]), re.sub(r"\s+", "", about))).encode()).hexdigest()[:32]
+            used[base] = used.get(base, 0) + 1
+            key = base if used[base] == 1 else f"{base}:{used[base]}"
+            old = book.find(key) or next((d for d in book.rows if not d.match_key and d.id not in book.touched and (d.title, d.file) == (fields["title"], fields["file"])), None)
+            book.report(key, old, **fields)
+        else:
+            old = book.find_similar(fields["file"], fields["title"])
+            book.report(old.match_key if old and old.match_key else f"ai:{fields['file']}|{fields['title']}", old, **fields)
+    fixed = 0
+    approved = {r.key for r in reqs}
+    for d in list(book.rows):
+        if d.id in book.touched:
+            continue
+        out_of_scope = (root / d.file).exists() and not predicate(d.file)
+        if out_of_scope or (d.category == "Calculation difference" and d.rule_ref not in approved):
+            continue  # not looked at this time, so nothing is known about it
+        if d.match_key.startswith("rule:"):
+            # The built-in rules read every file each time, so a finding that is gone is fixed. AI findings can vary, so they stay.
+            fixed += d.status in OPEN
+            book.fixed(d)
+        elif not d.match_key and d.status == "suspected":
+            db.delete(d)  # written by a version that listed every finding again on each review
     db.flush()
-    return {"count": len(findings), "warnings": ai.warnings}
+    return {"count": len(findings), "fixed": fixed, "warnings": ai.warnings}

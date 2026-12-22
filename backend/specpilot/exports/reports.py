@@ -60,7 +60,7 @@ def run_report(db: Session, project: Project, run: Run) -> dict:
 
 
 def defects(db: Session, project: Project) -> list[dict]:
-    return [{"key": d.key, "title": d.title, "category": d.category, "severity": d.severity, "confidence": d.confidence, "status": d.status, "source": d.source, "file": d.file, "line": d.line, "rule_ref": d.rule_ref, "evidence": d.evidence}
+    return [{"key": d.key, "title": d.title, "category": d.category, "severity": d.severity, "confidence": d.confidence, "status": d.status, "source": d.source, "file": d.file, "line": d.line, "rule_ref": d.rule_ref, "evidence": d.evidence, "seen_count": d.seen_count, "last_seen": d.last_seen}
             for d in db.scalars(select(SuspectedDefect).where(SuspectedDefect.project_id == project.id).order_by(SuspectedDefect.id))]
 
 
@@ -89,11 +89,13 @@ def html_report(db: Session, project: Project, run: Run | None = None) -> str:
     if run:
         rr = run_report(db, project, run)
         s = run.summary or {}
-        parts.append(f"<h2>Run {run.id}</h2><p class='muted'>{html.escape(run.command)}</p><div class='kpis'>" + "".join(f"<div class='kpi'><span class='muted'>{k}</span><b>{s.get(k.lower().replace(' ', '_'), 0)}</b></div>" for k in ["Total", "Passed", "Failed", "Flaky", "Blocked", "Needs human", "Skipped"]) + "</div>")
+        parts.append(f"<h2>Run {run.id}</h2><p class='muted'>{html.escape(run.command)}</p><div class='kpis'>" + "".join(f"<div class='kpi'><span class='muted'>{k}</span><b>{s.get(k.lower().replace(' ', '_'), 0)}</b></div>" for k in ["Total", "Passed", "Failed", "Flaky", "Blocked", "Needs human", "Not verified", "Skipped"]) + "</div>")
         parts.append("<p>Every failure explained: <b>" + ("Yes" if s.get("every_failure_explained") else "No") + "</b></p>")
+        if s.get("not_verified"):
+            parts.append(f"<p>{s['not_verified']} test cases are <b>not verified</b>. No automatic check can prove their expected result, so they are not counted as passed. The reason is next to each one.</p>")
         parts.append(_table([{"Class": k, "Count": v} for k, v in (s.get("classes") or {}).items()], ["Class", "Count"]))
         parts.append(_table(rr["results"], ["test", "status", "class", "reason", "attempts", "fix", "triage"]))
-    parts.append("<h2>Defects</h2>" + _table(dfs, ["key", "title", "category", "severity", "confidence", "status", "source", "file", "line", "rule_ref"]))
+    parts.append("<h2>Defects</h2>" + _table(dfs, ["key", "title", "category", "severity", "confidence", "status", "source", "seen_count", "last_seen", "file", "line", "rule_ref"]))
     usage = ai_usage(db, project)
     if usage:
         parts.append("<h2>AI usage</h2>" + _table(usage, ["task", "provider", "model", "effort", "calls", "tokens_in", "tokens_out", "cost_usd", "seconds"]))
@@ -126,7 +128,7 @@ def excel_report(db: Session, project: Project, run: Run | None = None) -> bytes
         ws.append([("DERIVED" if r[c] else "") if c == "derived" else r.get(c, "") for c in cols])
     _style_sheet(ws, len(cols), None)
     ws2 = wb.create_sheet("Defects")
-    dcols = ["key", "title", "category", "severity", "confidence", "status", "source", "file", "line", "rule_ref", "evidence"]
+    dcols = ["key", "title", "category", "severity", "confidence", "status", "source", "seen_count", "last_seen", "file", "line", "rule_ref", "evidence"]
     ws2.append(dcols)
     for d in defects(db, project):
         ws2.append([d[c] for c in dcols])

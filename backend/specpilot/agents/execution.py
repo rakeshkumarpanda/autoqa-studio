@@ -25,10 +25,12 @@ from .. import runtime
 from ..ai.layer import AILayer
 from ..audit import record
 from ..config import settings
+from ..generators.codegen import NOT_VERIFIED
 from ..ingestion.postman import load_environment
-from ..models import Document, Environment, PageObject, Project, Result, Run, Script, SuspectedDefect, TestAccountRef, TestCase, now
+from ..models import Document, Environment, PageObject, Project, Result, Run, Script, TestAccountRef, TestCase, now
 from ..security import mask, mask_known, read_secret
 from .exploration import is_allowed
+from .defects import Register, case_key, test_key
 from .script_gen import active_profile, workspace
 from .triage import LABELS, TEST_SIDE, assertions_preserved, classify
 from ..jobs import run_process
@@ -88,11 +90,22 @@ def commands(profile: dict, standard: bool = False) -> tuple[list[str] | None, l
 def junit_reports(root: Path) -> list[Path]:
     if is_standard(root):
         report = root / "reports" / "junit.xml"
-        return [report] if report.exists() else []
+        if report.exists():
+            return [report]
+        # A repeat of chosen Java tests runs outside the TestNG suite file, so only the build tool writes a report.
+        return [*root.glob("target/surefire-reports/TEST-*.xml"), *root.glob("build/test-results/test/TEST-*.xml")]
     out = []
     for pattern in ("test-results/**/*.xml", "target/surefire-reports/*.xml", "build/test-results/**/*.xml", "results/*.xml"):
         out.extend(root.glob(pattern))
     return out
+
+
+def clear_reports(root: Path) -> None:
+    """Remove the reports of an earlier run, so old results are never read again."""
+    if is_standard(root):
+        (root / "reports" / "junit.xml").unlink(missing_ok=True)
+    for old in junit_reports(root):
+        old.unlink(missing_ok=True)
 
 
 def parse_junit(paths: list[Path]) -> dict[str, dict]:
@@ -170,6 +183,56 @@ def _env_for_run(db: Session, project: Project, env: Environment | None, run: Ru
     return e, secrets, token
 
 
+def rerun_command(profile: dict, standard: bool, test_cmd: list[str], failing: list[str], scripts: list[Script]) -> list[str]:
+    """The command that repeats only these tests. Falls back to the whole suite when a test cannot be selected."""
+    lang, tool, runner = profile.get("language"), profile.get("tool"), profile.get("runner")
+    if lang == "python":
+        return [*test_cmd, "--lf", "--lfnf=none"]
+    titles = [n.split("::")[-1] for n in failing]
+    keys = [case_key(t) for t in titles]
+    if lang in ("typescript", "javascript"):
+        if tool == "playwright":
+            return [*test_cmd, "--last-failed"]
+        if tool == "cypress":
+            specs = sorted({s.path for s in scripts for k in keys if k and k in (s.test_case_keys or [])})
+            return [*test_cmd, "--spec", ",".join(specs)] if specs and all(keys) else test_cmd
+        pattern = "|".join(f"{k}(?!\\d)" if k else re.escape(t.strip()) for k, t in zip(keys, titles))
+        if len(pattern) > 20000:
+            return test_cmd
+        return ["npx", "jest", *test_cmd[2:], "-t", pattern] if runner == "jest" else ["npx", "mocha", "--grep", pattern]
+    if lang == "java":
+        methods = java_methods(titles, scripts)
+        if not methods:
+            return test_cmd
+        if profile.get("build_tool") == "gradle":
+            return [*test_cmd, *[x for cls, names in methods.items() for n in names for x in ("--tests", f"{cls}.{n}")]]
+        return [*test_cmd, "-Dtest=" + ",".join(f"{cls}#{'+'.join(names)}" for cls, names in methods.items()), "-Dsurefire.failIfNoSpecifiedTests=false"]
+    return test_cmd
+
+
+def java_methods(titles: list[str], scripts: list[Script]) -> dict[str, list[str]] | None:
+    """Class and method for each test title, read from the generated code. None when one is not found."""
+    out: dict[str, list[str]] = defaultdict(list)
+    for title in titles:
+        want, hit = case_key(title), None
+        for s in scripts:
+            if s.kind not in ("web", "api") or not s.path.endswith(".java"):
+                continue
+            pkg = re.search(r"^package ([\w.]+);", s.code, re.M)
+            for m in re.finditer(r"public void (\w+)\(\)", s.code):
+                name = m.group(1)
+                if name == title.strip().removesuffix("()") or (want and case_key(name) == want):
+                    hit = (f"{pkg.group(1)}." if pkg else "") + Path(s.path).stem, name
+                    break
+            if hit:
+                break
+        if not hit:
+            return None
+        if hit[1] not in out[hit[0]]:
+            out[hit[0]].append(hit[1])
+    return out
+
+
 def _exec(cmd: list[str], root: Path, env: dict, docker_image: str | None, timeout: int = 3600) -> tuple[int, str]:
     if docker_image and shutil.which("docker"):
         env_args: list[str] = []
@@ -210,6 +273,8 @@ def execute(db: Session, project: Project, run: Run, ai: AILayer, install: bool 
     if not test_cmd:
         raise ValueError("No test command for this framework")
     env_vars, secrets, token = _env_for_run(db, project, env, run)
+    if use_docker and not shutil.which("docker"):
+        raise ValueError("Docker is not installed on this computer. Install and start Docker, or untick Run inside Docker.")
     image = DOCKER_IMAGES.get(f"{profile.get('tool')}-{profile.get('language')}") if use_docker else None
     run.command = " ".join(test_cmd) + (f" (docker {image})" if image else "")
     run.status = "running"
@@ -223,20 +288,29 @@ def execute(db: Session, project: Project, run: Run, ai: AILayer, install: bool 
             if profile.get("tool") == "playwright" and profile.get("language") in ("typescript", "javascript") and not settings.browser_path:
                 _exec(["npx", "playwright", "install", "chromium"], root, env_vars, image, timeout=1800)
         attempts: dict[str, list[dict]] = defaultdict(list)
-        for i in range(max(1, run.reruns)):
-            progress(10 + int(70 * i / max(1, run.reruns)), f"Run {i + 1} of {run.reruns}")
-            for old in junit_reports(root):
-                old.unlink(missing_ok=True)
-            code, out = _exec(test_cmd, root, env_vars, image)
-            log_parts.append(f"$ {' '.join(test_cmd)}  (attempt {i + 1}, exit {code})\n{out[-8000:]}")
+        scripts = list(db.scalars(select(Script).where(Script.project_id == project.id)))
+        total_runs = max(1, run.reruns)
+        for i in range(total_runs):
+            # The first run is the whole suite. Later runs repeat only the tests that have failed every time so far.
+            failing = [n for n, tries in attempts.items() if all(t["status"] == "failed" for t in tries)]
+            if i and not failing:
+                break
+            cmd = rerun_command(profile, is_standard(root), test_cmd, failing, scripts) if i else test_cmd
+            progress(10 + int(70 * i / total_runs), f"Run {i + 1} of up to {total_runs}" + (f": repeating {len(failing)} failed test(s)" if i else ""))
+            clear_reports(root)
+            code, out = _exec(cmd, root, env_vars, image)
+            log_parts.append(f"$ {' '.join(cmd)[:2000]}  (attempt {i + 1}, exit {code})\n{out[-8000:]}")
             parsed = parse_junit(junit_reports(root))
             if not parsed:
-                attempts["(suite)"].append({"status": "failed", "message": out[-4000:]})
-                if code in (124, 127):
-                    break
-                continue
+                if not i:
+                    # Nothing ran. Repeating it gives the same answer.
+                    attempts["(suite)"].append({"status": "failed", "message": f"The test tool stopped before it ran any test (exit code {code}).\n{out[-4000:]}"})
+                break
+            by_case = {test_key(n): n for n in failing}
             for name, res in parsed.items():
-                attempts[name].append(res)
+                known = name if not i or name in failing else by_case.get(test_key(name))
+                if known:
+                    attempts[known].append(res)
         progress(85, "Classifying failures")
         summary = classify_and_store(db, project, run, attempts, secrets, unattended, ai)
     finally:
@@ -253,15 +327,33 @@ def execute(db: Session, project: Project, run: Run, ai: AILayer, install: bool 
 
 
 def classify_and_store(db: Session, project: Project, run: Run, attempts: dict[str, list[dict]], secrets: list[str], unattended: bool, ai: AILayer) -> dict:
+    """Save one result per test and give every failure a class and a reason."""
     counts: dict[str, int] = defaultdict(int)
     classes: dict[str, int] = defaultdict(int)
+    # Test cases whose script has no check that can prove the expected result.
+    unverified: dict[str, str] = {}
+    titles = {c.key: c.title for c in db.scalars(select(TestCase).where(TestCase.project_id == project.id))}
+    for s in db.scalars(select(Script).where(Script.project_id == project.id)):
+        unverified.update((s.quality or {}).get("not_verified") or {})
+    ran = "(suite)" not in attempts
+    if ran:
+        reported = {case_key(n) for n in attempts}
+        for key, why in unverified.items():
+            if key not in reported:  # some tools leave skipped tests out of the report
+                attempts[f"{key} {titles.get(key, '')}".strip()].append({"status": "skipped", "message": NOT_VERIFIED + why})
+    book = Register(db, project, "execution", f"Run {run.id}")
+    passed_keys: set[str] = set()
     for name, tries in attempts.items():
         outcomes = [t["status"] for t in tries]
         message = mask(mask_known("\n---\n".join(t["message"] for t in tries if t["status"] == "failed")[:8000], secrets))
-        if all(o == "skipped" for o in outcomes):
+        why = unverified.get(case_key(name), "")
+        if why and all(o in ("skipped", "passed") for o in outcomes) or (outcomes and all(o == "skipped" for o in outcomes) and str(tries[0].get("message", "")).startswith(NOT_VERIFIED)):
+            status, cls, reason = "not_verified", "", (NOT_VERIFIED + why if why else tries[0]["message"])[:1000]
+        elif all(o == "skipped" for o in outcomes):
             status, cls, reason = "skipped", "", (tries[0]["message"] or "Skipped")
         elif all(o == "passed" for o in outcomes):
             status, cls, reason = "passed", "", ""
+            passed_keys.add(test_key(name))
         else:
             cls, reason = classify(message, outcomes, unattended)
             status = {"flaky": "flaky", "blocked": "blocked", "needs_human": "needs_human"}.get(cls, "failed")
@@ -271,35 +363,52 @@ def classify_and_store(db: Session, project: Project, run: Run, attempts: dict[s
         db.add(res)
         db.flush()
         if cls == "product_defect":
-            _draft_bug(db, project, run, res)
+            _draft_bug(db, project, run, res, book)
         elif cls == "locator_issue":
             _try_locator_fix(db, project, res, ai)
         elif cls in TEST_SIDE:
             res.fix_note = "Test-side issue. Fix the script or data, then re-run. Expected results and assertions must not change without approval."
     total = sum(counts.values())
-    explained = all(c != "" for c in classes)
+    # A defect found by an earlier run is fixed when its test now passes.
+    open_keys = {d.match_key for d in book.rows if d.id in book.touched}
+    for d in list(book.rows):
+        key = d.match_key or f"test:{test_key(d.rule_ref or d.file)}"
+        if key.startswith("test:") and key[5:] in passed_keys and key not in open_keys:
+            book.fixed(d)
+    db.flush()
+    explained = ran and not classes.get("needs_human")
     summary = {
         "total": total, "passed": counts["passed"], "failed": counts["failed"], "flaky": counts["flaky"], "blocked": counts["blocked"],
-        "needs_human": counts["needs_human"], "skipped": counts["skipped"], "classes": {LABELS.get(k, k): v for k, v in classes.items()},
+        "needs_human": counts["needs_human"], "skipped": counts["skipped"], "not_verified": counts["not_verified"], "tests_ran": ran, "classes": {LABELS.get(k, k): v for k, v in classes.items()},
         "every_failure_explained": explained, "reruns": run.reruns,
     }
     return summary
 
 
-def _draft_bug(db: Session, project: Project, run: Run, res: Result) -> None:
-    key_tc = re.search(r"(TC-\d{3,})", res.test_name)
+def _draft_bug(db: Session, project: Project, run: Run, res: Result, book: Register) -> None:
+    key_tc = case_key(res.test_name)
     steps = ""
     if key_tc:
-        tc = db.scalar(select(TestCase).where(TestCase.project_id == project.id, TestCase.key == key_tc.group(1)))
+        tc = db.scalar(select(TestCase).where(TestCase.project_id == project.id, TestCase.key == key_tc))
         if tc:
             steps = "\n".join(f"{i}. {s.get('action', '')} (expected: {s.get('expected', '')})" for i, s in enumerate(tc.steps, start=1))
             steps += f"\nExpected result: {tc.expected}"
-    n = len(list(db.scalars(select(SuspectedDefect.id).where(SuspectedDefect.project_id == project.id)))) + 1
-    db.add(SuspectedDefect(
-        project_id=project.id, key=f"SD-{n:04d}", title=f"Run {run.id}: {res.test_name.split('::')[-1][:200]}", category="Execution failure",
-        file=res.test_name[:500], rule_ref=key_tc.group(1) if key_tc else "", evidence=f"Steps to reproduce:\n{steps}\n\nFailure:\n{res.message[:3000]}",
-        severity="High", confidence=0.6, source="execution",
-    ))
+    key = f"test:{test_key(res.test_name)}"
+    old = book.find(key)
+    if old is None:
+        # Records from older versions carry no key. Take over the one for this test case, and a person's decision first.
+        rank = {"rejected": 0, "confirmed": 1}
+        mine = [d for d in book.rows if not d.match_key and (d.rule_ref == key_tc if key_tc and d.rule_ref else test_key(d.file) == test_key(res.test_name))]
+        old = min(mine, key=lambda d: (rank.get(d.status, 2), d.id), default=None)
+        for extra in mine:
+            if extra is not old and extra.status == "suspected":
+                book.rows.remove(extra)
+                db.delete(extra)
+    book.report(
+        key, old, title=res.test_name.split("::")[-1][:300], category="Execution failure",
+        file=res.test_name[:500], rule_ref=key_tc, evidence=f"Found in run {run.id}\nSteps to reproduce:\n{steps}\n\nFailure:\n{res.message[:3000]}",
+        severity="High", confidence=0.6,
+    )
 
 
 def _try_locator_fix(db: Session, project: Project, res: Result, ai: AILayer) -> None:

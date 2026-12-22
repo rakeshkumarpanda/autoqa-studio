@@ -313,7 +313,7 @@ def coverage(project_id: int, db: Session = Depends(get_db)):
 
 
 class DefectUpdate(BaseModel):
-    status: str = Field(pattern="^(suspected|confirmed|rejected)$")
+    status: str = Field(pattern="^(suspected|confirmed|rejected|fixed|reopened)$")
     comments: str = ""
 
 
@@ -348,7 +348,7 @@ def update_defect(project_id: int, defect_id: int, body: DefectUpdate, db: Sessi
 @router.get("/projects/{project_id}/defects/review.xlsx")
 def export_defects(project_id: int, db: Session = Depends(get_db)):
     rows = [{**to_dict(d), "Decision": {"confirmed": "Approve", "rejected": "Reject"}.get(d.status, "")} for d in db.scalars(select(SuspectedDefect).where(SuspectedDefect.project_id == project_id))]
-    data = excel.export_review(rows, ["key", "title", "category", "severity", "confidence", "source", "file", "line", "rule_ref", "evidence"], "G5 Defects")
+    data = excel.export_review(rows, ["key", "title", "category", "severity", "confidence", "source", "file", "line", "rule_ref", "evidence", "status", "last_seen"], "G5 Defects")
     return _xlsx(data, f"G5_defects_project{project_id}.xlsx")
 
 
@@ -512,6 +512,55 @@ def gen_scripts(project_id: int, body: StartIn | None = None, db: Session = Depe
 @router.get("/projects/{project_id}/scripts")
 def list_scripts(project_id: int, db: Session = Depends(get_db)):
     return [to_dict(s) for s in db.scalars(select(Script).where(Script.project_id == project_id).order_by(Script.kind, Script.path))]
+
+
+class VersionIn(BaseModel):
+    use: str = Field(pattern="^(new|mine)$")
+
+
+@router.get("/projects/{project_id}/scripts/{script_id}/diff")
+def script_diff(project_id: int, script_id: int, db: Session = Depends(get_db)):
+    """What changes when the newer generated version replaces the edited file."""
+    import difflib
+
+    s = db.get(Script, script_id)
+    if not s or s.project_id != project_id:
+        raise HTTPException(404, "File not found")
+    new = (s.quality or {}).get("pending_code")
+    if new is None:
+        return {"path": s.path, "diff": ""}
+    return {"path": s.path, "diff": "\n".join(difflib.unified_diff(s.code.splitlines(), new.splitlines(), "your version", "new version", lineterm=""))}
+
+
+@router.post("/projects/{project_id}/scripts/{script_id}/version")
+def choose_script_version(project_id: int, script_id: int, body: VersionIn, db: Session = Depends(get_db)):
+    p = project_or_404(db, project_id)
+    s = db.get(Script, script_id)
+    if not s or s.project_id != project_id:
+        raise HTTPException(404, "File not found")
+    script_gen.choose_version(db, p, s, body.use)
+    record(db, "script_version_chosen", project_id, path=s.path, use=body.use)
+    db.commit()
+    return to_dict(s)
+
+
+@router.post("/projects/{project_id}/requirements/{req_id}/proposed")
+def choose_requirement_wording(project_id: int, req_id: int, body: VersionIn, db: Session = Depends(get_db)):
+    """The source now says something else. Take the new wording or keep the current one."""
+    r = db.get(Requirement, req_id)
+    if not r or r.project_id != project_id:
+        raise HTTPException(404, "Requirement not found")
+    new = r.proposed or {}
+    if not new:
+        raise HTTPException(409, "There is no new wording waiting for this requirement.")
+    if body.use == "new":
+        r.title, r.description = new.get("title") or r.title, new.get("description") or ""
+        r.details, r.source_ref = new.get("details") or r.details, new.get("source_ref") or r.source_ref
+        r.version += 1
+    r.generated, r.proposed = {"title": new.get("title", ""), "description": new.get("description", "")}, {}
+    record(db, "requirement_wording_chosen", project_id, key=r.key, use=body.use)
+    db.commit()
+    return to_dict(r)
 
 
 @router.post("/projects/{project_id}/scripts/approve")
