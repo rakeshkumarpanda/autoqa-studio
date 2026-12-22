@@ -14,8 +14,16 @@ LABELS = {
     "test_data_issue": "Test data issue", "environment_issue": "Environment issue", "flaky": "Flaky", "blocked": "Blocked", "needs_human": "Needs human input",
 }
 
+# The tools that run the tests are missing or broken. Nothing was checked in the app.
+SETUP = re.compile(
+    r"Command not found|command not found|is not recognized as an internal or external command|No module named '?\"?(pytest|playwright|selenium|_pytest|xdist)"
+    r"|npm (ERR!|error) (code E|network|404)|could not determine executable to run|Cannot find module '@?(playwright|cypress|selenium-webdriver|mocha)"
+    r"|Cypress (executable|verification)|binary is missing|JAVA_HOME|Could not resolve dependencies|Unsupported class file major version"
+    r"|Executable doesn't exist|browserType\.launch|SessionNotCreated|Unable to obtain driver|Docker is not installed|the Docker daemon", re.I)
+
 RULES: list[tuple[str, re.Pattern[str], str]] = [
     ("blocked", re.compile(r"SPECPILOT_BLOCKED", re.I), "Waiting for credentials or an OTP"),
+    ("environment_issue", SETUP, "The test tools are not installed or could not start, so the app was not tested. Tick Install dependencies first and check the log"),
     ("test_data_issue", re.compile(r"Precondition not met", re.I), "The screen needs app state the test could not set up (for example items in a cart)"),
     ("environment_issue", re.compile(r"\b(ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT)\b|net::ERR_|Connection refused|ConnectException|UnknownHostException|Name or service not known|getaddrinfo|\b50[234]\b.*(Gateway|Service Unavailable)|SSLHandshake|certificate (has expired|verify failed)|browserType\.launch|Executable doesn't exist|chrome not reachable|SessionNotCreated|DevToolsActivePort|Docker daemon", re.I), "The environment or browser could not be reached"),
     ("locator_issue", re.compile(r"NoSuchElement|Unable to locate element|no such element|waiting for (locator|selector)|locator\.(click|fill|selectOption|check)|strict mode violation|resolved to \d+ elements|Timed out retrying.*(cy\.get|find)|Expected to find element|StaleElementReference|ElementNotInteractable|element not interactable|ElementClickIntercepted|is not clickable at point|getByTestId|getByRole|get_by_role|element is not attached", re.I), "The element could not be found or used"),
@@ -36,9 +44,13 @@ def classify(message: str, attempts: list[str] | None = None, unattended: bool =
     if "passed" in attempts and any(a in ("failed", "error") for a in attempts):
         return "flaky", f"Passed {attempts.count('passed')} of {len(attempts)} runs on the same build"
     text = message or ""
+    if re.search(r"OPENED WITHOUT SIGN-IN", text):
+        return "needs_human", "The screen opened without signing in. Decide if it is meant to be public. If not, raise a security defect."
+    if re.search(r"Script from user input ran|UnexpectedAlertPresent|UnhandledAlert|unexpected alert open", text, re.I):
+        return "product_defect", "An alert opened that the test did not expect. In the script input test this means text typed by a user runs as code."
     # An assertion that found its element but saw a different value is about the app,
     # even though the call log mentions locators.
-    if VALUE_MISMATCH.search(text) and not ELEMENT_MISSING.search(text) and not RULES[0][1].search(text) and not RULES[1][1].search(text):
+    if VALUE_MISMATCH.search(text) and not ELEMENT_MISSING.search(text) and not any(p.search(text) for _, p, _ in RULES[:3]):
         return "product_defect", "The app showed a different value than the expected result"
     # A negative test waited for a validation message and none appeared: the app accepted invalid input.
     if NO_REJECTION.search(text) and ELEMENT_MISSING.search(text) and not re.search(r"Precondition not met|SPECPILOT_BLOCKED", text):
@@ -50,7 +62,7 @@ def classify(message: str, attempts: list[str] | None = None, unattended: bool =
             return cls, reason
     if re.search(r"Timeout|timed out|exceeded", text, re.I):
         return "environment_issue", "The step timed out. The environment may be slow."
-    return "product_defect", "Unrecognised failure. Treated as a product defect until a person triages it."
+    return "needs_human", "Unrecognised failure. A person must check it before it counts as a defect."
 
 
 TEST_SIDE = {"test_script_defect", "locator_issue", "test_data_issue"}

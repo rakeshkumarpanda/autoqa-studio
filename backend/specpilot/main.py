@@ -46,7 +46,10 @@ def _startup() -> None:
     init_db()
     from .ai.layer import AILayer
 
+    from .upgrade import recover_interrupted
+
     with SessionLocal() as db:
+        recover_interrupted(db)
         AILayer(db)._default_connection()
         db.commit()
 

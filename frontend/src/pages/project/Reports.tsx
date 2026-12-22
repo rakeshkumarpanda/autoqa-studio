@@ -52,7 +52,10 @@ export default function Reports({ project }: TabProps) {
               <div className="stat">
                 {data.last_run.run.summary?.passed ?? 0}/{data.last_run.run.summary?.total ?? 0}
               </div>
-              <div className="muted small">passed in run {runId}</div>
+              <div className="muted small">
+                passed in run {runId}
+                {data.last_run.run.summary?.not_verified ? `, ${data.last_run.run.summary.not_verified} not verified` : ''}
+              </div>
               <div className="chips" style={{ marginTop: 8 }}>
                 {Object.entries(data.last_run.run.summary?.classes || {}).map(([k, v]) => (
                   <span className="chip" key={k}>

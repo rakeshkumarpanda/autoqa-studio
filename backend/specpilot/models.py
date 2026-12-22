@@ -204,6 +204,8 @@ class Requirement(TimestampMixin, Base):
     status: Mapped[str] = mapped_column(String(20), default="draft")  # draft | approved | rejected
     version: Mapped[int] = mapped_column(Integer, default=1)
     details: Mapped[dict] = mapped_column(JSON, default=dict)  # pricing factors, rounding, order
+    generated: Mapped[dict] = mapped_column(JSON, default=dict)  # title and description as last generated, to notice hand edits
+    proposed: Mapped[dict] = mapped_column(JSON, default=dict)  # newer wording from the source, waiting for a person
 
 
 class TestCase(TimestampMixin, Base):
@@ -243,9 +245,13 @@ class SuspectedDefect(TimestampMixin, Base):
     evidence: Mapped[str] = mapped_column(Text, default="")
     severity: Mapped[str] = mapped_column(String(10), default="Medium")
     confidence: Mapped[float] = mapped_column(Float, default=0.5)
-    status: Mapped[str] = mapped_column(String(20), default="suspected")  # suspected | confirmed | rejected
+    status: Mapped[str] = mapped_column(String(20), default="suspected")  # suspected | confirmed | rejected | fixed | reopened
     source: Mapped[str] = mapped_column(String(20), default="code_review")  # code_review | execution
     comments: Mapped[str] = mapped_column(Text, default="")
+    match_key: Mapped[str] = mapped_column(String(300), default="")  # recognises the same problem in later runs and reviews
+    seen_count: Mapped[int] = mapped_column(Integer, default=1)
+    last_seen: Mapped[str] = mapped_column(String(100), default="")
+    history: Mapped[list] = mapped_column(JSON, default=list)
 
 
 class FrameworkProfile(TimestampMixin, Base):

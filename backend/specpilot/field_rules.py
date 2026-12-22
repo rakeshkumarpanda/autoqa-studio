@@ -222,6 +222,18 @@ def field_from_text(title: str, description: str) -> dict | None:
     ml = re.search(r"(?i)(?:max(?:imum)?|up to|at most|no more than)\s*(\d{1,4})\s*char", text)
     if ml:
         field["maxlength"] = ml.group(1)
+    elif dt == "number":
+        n = r"(-?\d[\d,]*(?:\.\d+)?)"
+        both = re.search(rf"(?i)\b(?:between|from)\s+{n}\s+(?:and|to)\s+{n}", text)
+        low_end = re.search(rf"(?i)\b(?:at least|minimum(?: of)?|no less than)\s+{n}", text)
+        high_end = re.search(rf"(?i)\b(?:at most|maximum(?: of)?|up to|no more than)\s+{n}", text)
+        if both:
+            field["min"], field["max"] = (g.replace(",", "") for g in both.groups())
+        else:
+            if low_end:
+                field["min"] = low_end.group(1).replace(",", "")
+            if high_end:
+                field["max"] = high_end.group(1).replace(",", "")
     return field if kind_of(field) else None
 
 

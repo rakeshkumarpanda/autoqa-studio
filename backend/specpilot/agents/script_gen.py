@@ -9,6 +9,7 @@ before it can go to a pull request.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import py_compile
 import re
@@ -25,12 +26,13 @@ from ..config import settings
 from ..generators.api import api_tests
 from ..generators.codegen import journey_test_file, GenFile, page_object, test_file
 from ..generators.scaffold import scaffold
+from ..framework_builder.network_support import network_files
 from ..framework_builder.project import adapt, prepare_profile, project_framework, python_packages, standard_supported
 from ..ingestion.code_index import tokens
 from ..ingestion.postman import load_collection, load_environment
 from ..models import Environment, Document, FrameworkProfile, PageObject, Project, Repository, Script, TestCase
 from .framework_analysis import summary
-from .triage import assertions_preserved
+from .triage import assertions, assertions_preserved
 from ..jobs import run_process
 
 SYSTEM = """You are a senior test automation engineer. Improve the generated test file so each test performs the steps and checks the expected result of its test case.
@@ -40,6 +42,7 @@ Rules:
 - Credentials and OTPs come from environment variables or the OTP provider. Never hard-code secrets.
 - Keep every existing assertion. Add assertions that check the expected result.
 - Do not mark tests as skipped unless they were skipped already.
+- A test skipped with a reason that starts with "Not verified" may be completed only when you can check its expected result on the screen. Then remove the skip and add an assertion on that exact text or value. Otherwise leave it skipped. "No error is shown" is not a check.
 Return only JSON: {"code": "<full file content>"}."""
 
 
@@ -138,6 +141,117 @@ def syntax_check(path: Path, profile: dict) -> dict:
         return {"ok": False, "tool": suffix, "message": str(exc)[-1500:]}
     _ = lang
     return {"ok": True, "tool": "none", "message": "No checker for this file type"}
+
+
+GENERIC_CHECK = re.compile(r"role=alert|field-error|user-invalid|SQL\\?\||No validation error|to_have_count\(0\)|toHaveCount\(0\)|(to_be_visible|toBeVisible|isVisible|be\.visible).{0,4}$|body.{0,30}(visible|Visible)", re.I)
+
+
+def still_unverified(code: str, unverified: dict) -> dict:
+    """The cases that still have no check of their expected result after an AI edit."""
+    marks = [(m.start(), m.group(1)) for m in re.finditer(r"(?:#|//)\s*(TC-[\w-]+):", code)]
+    out = dict(unverified)
+    for i, (pos, key) in enumerate(marks):
+        if key in out:
+            block = code[pos : marks[i + 1][0] if i + 1 < len(marks) else len(code)]
+            if any(not GENERIC_CHECK.search(a) for a in assertions(block)):
+                out.pop(key)
+    return out
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.replace("\r\n", "\n").encode("utf-8")).hexdigest()
+
+
+def _read(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def save_files(db: Session, project: Project, root: Path, files: list[GenFile], profile: dict) -> dict:
+    """Write generated files next to what is there, without losing anybody's edits.
+
+    A file changed by hand (or by a locator fix) since it was generated stays as it is. When the new version
+    differs from the last generated one, it is stored with the script so a person can compare and choose.
+    Files that are no longer generated are removed, unless they were edited.
+    """
+    previous: dict[str, Script] = {}
+    for s in db.scalars(select(Script).where(Script.project_id == project.id).order_by(Script.id)):
+        if s.path in previous:
+            db.delete(previous[s.path])  # copies left by older versions
+        previous[s.path] = s
+    base = root.resolve()
+    stats = {"checks": [], "kept": [], "waiting": [], "removed": []}
+    seen: set[str] = set()
+    for f in files:
+        target = (root / f.path).resolve()
+        if not target.is_relative_to(base) or f.path in seen:
+            continue
+        seen.add(f.path)
+        old = previous.get(f.path)
+        disk, new_sha = _read(target), _sha(f.code)
+        quality = dict(old.quality or {}) if old else {}
+        last_sha = quality.get("generated_sha") or (_sha(old.code) if old else "")
+        edited = disk is not None and _sha(disk) not in (last_sha, new_sha)
+        quality.pop("no_longer_generated", None)
+        if edited:
+            code = disk
+            stats["kept"].append(f.path)
+            if new_sha != last_sha:
+                quality["pending_code"] = f.code
+            if quality.get("pending_code") is not None:
+                stats["waiting"].append(f.path)
+        else:
+            code = f.code
+            quality.pop("pending_code", None)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(f.code, encoding="utf-8")
+        check = syntax_check(target, profile)
+        stats["checks"].append(check)
+        quality.update({"syntax": check, "generated_sha": new_sha, "edited": edited, "not_verified": still_unverified(code, f.unverified) if edited else f.unverified})
+        if old:
+            same = old.code == code
+            old.kind, old.code, old.test_case_keys, old.quality = f.kind, code, f.cases, quality
+            if not same:
+                old.status = "draft"  # changed code needs a new review
+        else:
+            db.add(Script(project_id=project.id, kind=f.kind, path=f.path, code=code, test_case_keys=f.cases, quality=quality, status="draft"))
+    for path, old in previous.items():
+        if path in seen:
+            continue
+        target = (root / path).resolve()
+        disk = _read(target) if target.is_relative_to(base) else None
+        last_sha = (old.quality or {}).get("generated_sha") or _sha(old.code)
+        if disk is not None and _sha(disk) != last_sha:
+            old.code, old.quality = disk, {**(old.quality or {}), "edited": True, "no_longer_generated": True}
+            stats["kept"].append(path)
+            continue
+        if disk is not None:
+            target.unlink(missing_ok=True)
+        db.delete(old)
+        stats["removed"].append(path)
+    db.flush()
+    return stats
+
+
+def choose_version(db: Session, project: Project, script: Script, use: str) -> None:
+    """A person compared both versions of an edited file and picked one."""
+    quality = dict(script.quality or {})
+    new = quality.pop("pending_code", None)
+    if new is None:
+        raise ValueError("This file has no newer version waiting.")
+    if use == "new":
+        target = (workspace(project) / script.path).resolve()
+        if not target.is_relative_to(workspace(project).resolve()):
+            raise ValueError("The file is outside the project folder.")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(new, encoding="utf-8")
+        script.code, script.status = new, "draft"
+        fp = active_profile(db, project)
+        quality.update({"edited": False, "generated_sha": _sha(new), "syntax": syntax_check(target, fp.data if fp else {})})
+    script.quality = quality
+    db.flush()
 
 
 def dry_run(root: Path, profile: dict) -> dict:
@@ -252,7 +366,7 @@ def generate(db: Session, project: Project, ai: AILayer, progress=lambda p, m=""
                     new_code = res.get("code", "") if isinstance(res, dict) else ""
                     ok, missing = assertions_preserved(gen.code, new_code) if new_code else (False, [])
                     if new_code and ok:
-                        gen = GenFile(gen.path, new_code, gen.kind)
+                        gen = GenFile(gen.path, new_code, gen.kind, unverified=still_unverified(new_code, gen.unverified))
                     elif new_code:
                         ai.warnings.append(f"AI edit of {gen.path} removed assertions, so the generated version was kept: {missing[:2]}")
                 except Exception as exc:  # noqa: BLE001
@@ -270,31 +384,27 @@ def generate(db: Session, project: Project, ai: AILayer, progress=lambda p, m=""
             coll = load_collection(Path(coll_doc.path))
             env = load_environment(Path(env_doc.path)) if env_doc else None
             files.extend(api_tests(coll, env, profile))
+            ai.warnings.extend(coll["notes"])
     if std:
         # Framework and project-layer files are ready as built. Generated pages and tests read values through the settings.
         files = [adapt(f, profile) if f.kind in ("page", "web", "api") else f for f in files]
         files += python_packages([f.path for f in files]) if profile.get("language") == "python" else []
     progress(75, "Running quality gates")
-    # Write files and run quality gates.
-    for old in db.scalars(select(Script).where(Script.project_id == project.id, Script.status == "draft")):
-        db.delete(old)
-    db.flush()
-    results = []
-    for f in files:
-        target = (root / f.path).resolve()
-        if not str(target).startswith(str(root.resolve())):
-            continue
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(f.code, encoding="utf-8")
-        check = syntax_check(target, profile)
-        results.append(check)
-        db.add(Script(project_id=project.id, kind=f.kind, path=f.path, code=f.code, test_case_keys=f.cases, quality={"syntax": check}, status="draft"))
-    db.flush()
+    # Every generated project gets the request-wait helper its tests import.
+    if not std and any("network import" in f.code or "support/network'" in f.code or ".support.Network;" in f.code for f in files if f.kind == "web"):
+        files += [f for f in network_files(profile) if f.path not in {x.path for x in files}]
+    saved = save_files(db, project, root, files, profile)
+    results = saved["checks"]
+    if saved["waiting"]:
+        ai.warnings.append(f"{len(saved['waiting'])} file(s) you changed by hand have a newer generated version. Your files were kept. Open the Scripts tab to compare and choose.")
+    elif saved["kept"]:
+        ai.warnings.append(f"{len(saved['kept'])} file(s) you changed by hand were kept as they are.")
     dr = dry_run(root, profile)
     for s in db.scalars(select(Script).where(Script.project_id == project.id, Script.status == "draft")):
-        s.quality = {**s.quality, "dry_run": {"ran": dr["ran"], "ok": dr["ok"]}}
+        s.quality = {**(s.quality or {}), "dry_run": {"ran": dr["ran"], "ok": dr["ok"]}}
     failed = [r for r in results if not r["ok"]]
-    return {"files": len(files), "workspace": str(root), "syntax_failures": len(failed), "dry_run": dr, "warnings": ai.warnings}
+    return {"files": len(files), "workspace": str(root), "syntax_failures": len(failed), "dry_run": dr, "kept": saved["kept"], "waiting": saved["waiting"], "removed": saved["removed"],
+            "not_verified": sum(len(f.unverified) for f in files), "warnings": ai.warnings}
 
 
 def zip_workspace(project: Project) -> Path:

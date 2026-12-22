@@ -180,7 +180,10 @@ def export_review(rows: list[dict], columns: list[str], title: str) -> bytes:
 
 def read_review(data: bytes, id_candidates: list[str], mapping: dict | None = None) -> list[dict]:
     """Read an uploaded review file. Returns rows as dicts keyed by AutoQA Studio column names."""
-    wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True)
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True)
+    except Exception as exc:  # openpyxl raises many kinds of errors for a damaged or different file
+        raise ValueError("This file could not be read as an Excel workbook (.xlsx). Export the review file again and upload it with your decisions.") from exc
     ws = wb.worksheets[0]
     header_row, headers = 1, []
     for r in range(1, min(ws.max_row, 15) + 1):

@@ -1,8 +1,8 @@
-"""Selenium helper for projects: wait for background requests after a click.
+"""Helper for projects: wait for background requests after a click.
 
-Some clicks save something in the background (for example Add to cart). Selenium has no
-"network idle" wait, so a test that moves to the next page at once can lose that request.
-The helper counts open fetch and XHR requests in the page and waits until none is open and
+Some clicks save something in the background (for example Add to cart). A test that moves to
+the next page at once can lose that request, and a check such as "no error is shown" can pass
+before the app has answered. The helper counts open requests and waits until none is open and
 no new one has started for half a second.
 """
 
@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 
-from ..generators.codegen import GenFile, java_pkg, main_java_dir
+from ..generators.codegen import GenFile, java_pkg, network_path
 
 TRACK_JS = ("if (window.__aqPending === undefined) { window.__aqPending = 0; const f = window.fetch;"
             " if (f) { window.fetch = function () { window.__aqPending++; return f.apply(this, arguments).finally(() => { window.__aqPending--; }); }; }"
@@ -45,7 +45,10 @@ export async function waitForRequests(driver: WebDriver, quietMs = 500, timeoutM
       }
       return Date.now() - since >= quietMs;
     }, timeoutMs, 'The page kept sending requests', 100)
-    .catch(() => undefined);
+    .catch((error) => {
+      // A page that keeps polling never goes quiet. Anything else, such as an open alert, is a real failure.
+      if (error.name !== 'TimeoutError') throw error;
+    });
 }
 """
 
@@ -74,7 +77,10 @@ async function waitForRequests(driver, quietMs = 500, timeoutMs = 15000) {
       }
       return Date.now() - since >= quietMs;
     }, timeoutMs, 'The page kept sending requests', 100)
-    .catch(() => undefined);
+    .catch((error) => {
+      // A page that keeps polling never goes quiet. Anything else, such as an open alert, is a real failure.
+      if (error.name !== 'TimeoutError') throw error;
+    });
 }
 
 module.exports = { trackRequests, waitForRequests };
@@ -160,17 +166,179 @@ public final class Network {
 """
 
 
+_PW_TS = """import type { Page } from '@playwright/test';
+
+/**
+ * Runs an action and waits until the requests it started are answered and the page is quiet
+ * for half a second (at most 15 seconds). Use it before a check that something is NOT shown.
+ */
+export async function settle(page: Page, action: () => Promise<unknown>, quietMs = 500, timeoutMs = 15000): Promise<void> {
+  let open = 0;
+  let last = Date.now();
+  const started = () => {
+    open += 1;
+    last = Date.now();
+  };
+  const ended = () => {
+    open = Math.max(0, open - 1);
+    last = Date.now();
+  };
+  page.on('request', started);
+  page.on('requestfinished', ended);
+  page.on('requestfailed', ended);
+  try {
+    await action();
+    last = Date.now();
+    const deadline = last + timeoutMs;
+    while (Date.now() < deadline && (open > 0 || Date.now() - last < quietMs)) await page.waitForTimeout(100);
+  } finally {
+    page.off('request', started);
+    page.off('requestfinished', ended);
+    page.off('requestfailed', ended);
+  }
+}
+"""
+
+_PW_PY = '''"""Run an action and wait for the requests it starts. Use it before a check that something is NOT shown."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+
+from playwright.sync_api import Page
+
+
+def settle(page: Page, action: Callable[[], object], quiet_seconds: float = 0.5, timeout: float = 15) -> None:
+    """Wait until every request is answered and the page is quiet for half a second (at most 15 seconds)."""
+    state = {"open": 0, "last": time.monotonic()}
+
+    def started(_request) -> None:
+        state.update(open=state["open"] + 1, last=time.monotonic())
+
+    def ended(_request) -> None:
+        state.update(open=max(0, state["open"] - 1), last=time.monotonic())
+
+    page.on("request", started)
+    page.on("requestfinished", ended)
+    page.on("requestfailed", ended)
+    try:
+        action()
+        state["last"] = time.monotonic()
+        deadline = state["last"] + timeout
+        while time.monotonic() < deadline and (state["open"] or time.monotonic() - state["last"] < quiet_seconds):
+            page.wait_for_timeout(100)
+    finally:
+        page.remove_listener("request", started)
+        page.remove_listener("requestfinished", ended)
+        page.remove_listener("requestfailed", ended)
+'''
+
+_PW_JAVA = """package __PKG__.support;
+
+import com.microsoft.playwright.Page;
+import com.microsoft.playwright.Request;
+import java.util.function.Consumer;
+
+/** Runs an action and waits for the requests it starts. Use it before a check that something is NOT shown. */
+public final class Network {
+    private Network() {}
+
+    /** Waits until every request is answered and the page is quiet for half a second (at most 15 seconds). */
+    public static void settle(Page page, Runnable action) {
+        long[] state = {0, System.currentTimeMillis()};
+        Consumer<Request> started = request -> {
+            state[0]++;
+            state[1] = System.currentTimeMillis();
+        };
+        Consumer<Request> ended = request -> {
+            state[0] = Math.max(0, state[0] - 1);
+            state[1] = System.currentTimeMillis();
+        };
+        page.onRequest(started);
+        page.onRequestFinished(ended);
+        page.onRequestFailed(ended);
+        try {
+            action.run();
+            state[1] = System.currentTimeMillis();
+            long deadline = state[1] + 15000;
+            while (System.currentTimeMillis() < deadline && (state[0] > 0 || System.currentTimeMillis() - state[1] < 500)) {
+                page.waitForTimeout(100);
+            }
+        } finally {
+            page.offRequest(started);
+            page.offRequestFinished(ended);
+            page.offRequestFailed(ended);
+        }
+    }
+}
+"""
+
+_CY_TS = """type Tracked = Cypress.AUTWindow & { __aqPending?: number };
+
+/**
+ * Runs an action and waits until the requests it started are answered and the page is quiet
+ * for half a second (at most 15 seconds). Use it before a check that something is NOT shown.
+ */
+export function settle(action: () => void, quietMs = 500, timeoutMs = 15000): void {
+  cy.window({ log: false }).then((page) => {
+    const win = page as Tracked;
+    if (win.__aqPending !== undefined) return;
+    win.__aqPending = 0;
+    const count = (change: number) => {
+      win.__aqPending = (win.__aqPending || 0) + change;
+    };
+    const realFetch = win.fetch;
+    win.fetch = function (...args: Parameters<typeof fetch>) {
+      count(1);
+      return realFetch.apply(win, args).finally(() => count(-1));
+    };
+    const send = win.XMLHttpRequest.prototype.send;
+    win.XMLHttpRequest.prototype.send = function (this: XMLHttpRequest, ...args: Parameters<XMLHttpRequest['send']>) {
+      count(1);
+      this.addEventListener('loadend', () => count(-1));
+      return send.apply(this, args);
+    };
+  });
+  action();
+  let seen = -1;
+  let since = 0;
+  let deadline = 0;
+  cy.window({ log: false, timeout: timeoutMs + 5000 }).should((page) => {
+    const now = Date.now();
+    deadline = deadline || now + timeoutMs;
+    const open = (page as Tracked).__aqPending || 0;
+    const total = page.performance.getEntriesByType('resource').length;
+    if (open > 0 || total !== seen || page.document.readyState !== 'complete') {
+      seen = total;
+      since = now;
+    }
+    // A page that keeps polling never goes quiet. Carry on after the time limit.
+    if (now < deadline) expect(now - since, 'milliseconds without a request').to.be.at.least(quietMs);
+  });
+}
+"""
+
+_CY_JS = (_CY_TS.replace("type Tracked = Cypress.AUTWindow & { __aqPending?: number };\n\n", "")
+          .replace("(action: () => void, quietMs = 500, timeoutMs = 15000): void", "(action, quietMs = 500, timeoutMs = 15000)")
+          .replace("page as Tracked", "page").replace("(change: number)", "(change)")
+          .replace("(...args: Parameters<typeof fetch>)", "(...args)")
+          .replace("(this: XMLHttpRequest, ...args: Parameters<XMLHttpRequest['send']>)", "(...args)"))
+_PW_JS = (_PW_TS.replace("import type { Page } from '@playwright/test';\n\n", "")
+          .replace("export async function settle(page: Page, action: () => Promise<unknown>, quietMs = 500, timeoutMs = 15000): Promise<void>",
+                   "async function settle(page, action, quietMs = 500, timeoutMs = 15000)") + "\nmodule.exports = { settle };\n")
+
+
 def network_files(p: dict) -> list[GenFile]:
-    """The request-wait helper for Selenium projects, in the project's support folder."""
-    if p["tool"] != "selenium":
+    """The request-wait helper for the project's tool and language, in its support folder."""
+    lang, tool = p.get("language"), p.get("tool")
+    if tool not in ("selenium", "playwright", "cypress"):
         return []
-    track, count = json.dumps(TRACK_JS), json.dumps(COUNT_JS)
-    lang = p["language"]
-    if lang == "python":
-        return [GenFile("framework/support/network.py", _PY.replace("__TRACK__", track).replace("__COUNT__", count))]
-    if lang == "java":
-        code = _JAVA.replace("__PKG__", java_pkg(p)).replace("__TRACK__", track).replace("__COUNT__", count)
-        return [GenFile(f"{main_java_dir(p, 'support')}/Network.java", code)]
-    ts = lang == "typescript"
-    code = (_TS if ts else _JS).replace("__TRACK__", track).replace("__COUNT__", count)
-    return [GenFile(f"src/support/network.{'ts' if ts else 'js'}", code)]
+    if tool == "selenium":
+        code = {"python": _PY, "java": _JAVA, "typescript": _TS}.get(lang, _JS)
+    elif tool == "playwright":
+        code = {"python": _PW_PY, "java": _PW_JAVA, "typescript": _PW_TS}.get(lang, _PW_JS)
+    else:
+        code = _CY_TS if lang == "typescript" else _CY_JS
+    code = code.replace("__PKG__", java_pkg(p)).replace("__TRACK__", json.dumps(TRACK_JS)).replace("__COUNT__", json.dumps(COUNT_JS))
+    return [GenFile(network_path(p), code)]

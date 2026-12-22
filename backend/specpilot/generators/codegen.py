@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import wraps
 from string import Template
 
 from .naming import camel, comment_safe, java_str, js_str, pascal, py_str, snake, unique
@@ -21,12 +22,22 @@ ERROR_SELECTOR = "[role=alert], .error, .invalid-feedback, .field-error, [aria-i
 ERROR_SELECTOR_VISIBLE = ", ".join(f"{part.strip()}:visible" for part in ERROR_SELECTOR.split(","))
 
 
+# After a submit, valid input must not leave an error on screen or a field the browser refused.
+# :user-invalid only matches fields the user has tried to send, so an empty form on the next page does not count.
+ACCEPT_SELECTOR = ("[role=alert]:not([class*=success i]):not([class*=info i]), .error, .invalid-feedback, .field-error, [aria-invalid=true], "
+                   "input:user-invalid, select:user-invalid, textarea:user-invalid")
+ACCEPT_SELECTOR_VISIBLE = ", ".join(f"{part.strip()}:visible" for part in ACCEPT_SELECTOR.split(","))
+SQL_ERROR = "SQL|syntax error|stack trace|Traceback|Internal Server Error"
+NOT_VERIFIED = "Not verified: "
+
+
 @dataclass
 class GenFile:
     path: str
     code: str
     kind: str = "support"  # support | page | web | api
     cases: list = field(default_factory=list)
+    unverified: dict = field(default_factory=dict)  # test case key -> why no test can check its expected result
 
 
 def T(s: str, **kw) -> str:
@@ -112,6 +123,18 @@ def feature_dir(profile: dict, feature: str) -> str:
 
 def java_test_pkg(folder: str) -> str:
     return folder.split("src/test/java/", 1)[1].replace("/", ".")
+
+
+def network_path(profile: dict) -> str:
+    """The helper that runs a click and waits for the requests it starts."""
+    lang = profile.get("language")
+    if profile.get("tool") == "cypress":
+        return f"cypress/support/network.{ext(profile)}"
+    if lang == "java":
+        return (main_java_dir if standard(profile) else java_dir)(profile, "support") + "/Network.java"
+    if lang == "python":
+        return ("framework/support" if standard(profile) else "support") + "/network.py"
+    return f"src/support/network.{ext(profile)}"
 
 
 def page_file(cls: str, profile: dict) -> str:
@@ -237,6 +260,58 @@ def _submit(fields: list[dict]) -> dict | None:
 
 def env_name(e: dict) -> str:
     return "SP_" + snake(e.get("name") or e.get("label") or "secret").upper()
+
+
+# --------------------------------------------------------------------------- fresh data
+
+#: Stands for a value that is new on every run. It also works in the test data of a test case.
+UNIQUE = "{{unique}}"
+_SAMPLE_EMAIL = re.compile(r"specpilot\.\d+@example\.test")
+_ONE_OF_A_KIND = re.compile(r"(?i)\b(user ?name|user ?id|login ?(name|id)|nick ?name|(project|team|company|organi[sz]ation|group|product|item|category|campaign|workspace|board|list|task|event|policy|record|file) ?name|title)\b")
+
+
+def _fresh_sample(f: dict, value: str) -> str:
+    """A made up user name or record name often has to be unique, so a second run would be refused with a fixed one."""
+    words = f"{f.get('label') or ''} {(f.get('name') or '')}".replace("_", " ")
+    limit = str(f.get("maxlength") or "")
+    if (not value or value != str(f.get("sample") or "") or f.get("kind") == "select" or f.get("data_type") not in ("text", "", None) or f.get("pattern")
+            or (limit.isdigit() and int(limit) < len(value) + 16) or not _ONE_OF_A_KIND.search(words)):
+        return value
+    return re.sub(r"\s+", "", value).lower() + UNIQUE if re.search(r"(?i)user|login|nick", words) else f"{value} {UNIQUE}"
+
+
+def fresh_values(make):
+    """Turn every made up email, and every ``{{unique}}`` marker, into a value that is new on each run."""
+    @wraps(make)
+    def wrapped(*args, **kw):
+        f, profile = make(*args, **kw), kw.get("profile") or args[-1]
+        lang, std = profile.get("language"), standard(profile)
+        call = {"java": "RandomUtils.uniqueSuffix()" if std else "java.util.UUID.randomUUID().toString().substring(0, 8)",
+                "python": "unique_suffix()" if std else "uuid.uuid4().hex[:8]"}.get(lang, "uniqueSuffix()" if std else "Math.random().toString(36).slice(2, 10)")
+        literal = re.compile(r"""(['"])((?:\\.|(?!\1).)*?)\{\{unique\}\}((?:\\.|(?!\1).)*)\1""")
+        out, used = [], False
+        for line in f.code.split("\n"):
+            if not line.lstrip().startswith(("//", "#", "*", "/*")):
+                line = _SAMPLE_EMAIL.sub(f"specpilot.{UNIQUE}@example.test", line)
+                while (m := literal.search(line)):
+                    q, before, after = m.groups()
+                    parts = ([f"{q}{before}{q}"] if before else []) + [call] + ([f"{q}{after}{q}"] if after else [])
+                    line, used = line[: m.start()] + " + ".join(parts) + line[m.end():], True
+            out.append(line)
+        if not used:
+            return f
+        code = "\n".join(out)
+        if lang == "java" and std:
+            code = re.sub(r"^(package [\w.]+;\n)", rf"\1\nimport {java_pkg(profile)}.utils.RandomUtils;", code, count=1, flags=re.M)
+        elif lang == "python":
+            line = "from framework.utils.random_utils import unique_suffix" if std else "import uuid"
+            code = re.sub(r"^(?=(?:import|from) (?!__future__))", line + "\n", code, count=1, flags=re.M)
+        elif std:
+            module = _rel_import(f.path.rsplit("/", 1)[0], "src/utils/random-utils")
+            es = lang == "typescript" or profile.get("tool") == "cypress"
+            code = (f"import {{ uniqueSuffix }} from '{module}';\n" if es else f"const {{ uniqueSuffix }} = require('{module}');\n") + code
+        return replace(f, code=code)
+    return wrapped
 
 
 # --------------------------------------------------------------------------- page objects
@@ -640,7 +715,7 @@ def _case_text(case: dict) -> str:
 
 def _target_field(case: dict, fields: list[dict]) -> dict | None:
     """The field the case is about: the longest field label named in the case."""
-    text = _case_text(case).lower()
+    text = re.sub(r"\s*\([^)]*\)", "", _case_text(case).lower())  # "discount (NCD) years" is the field "discount years"
     best, best_len = None, 0
     for f in fields:
         if not _fillable(f):
@@ -651,8 +726,8 @@ def _target_field(case: dict, fields: list[dict]) -> dict | None:
     return best
 
 
-def _invalid_value(f: dict, case: dict) -> str:
-    """A value that breaks the rule in this case, for the field under test."""
+def _invalid_value(f: dict, case: dict) -> str | None:
+    """A value that breaks the rule in this case, for the field under test. None when the case does not say."""
     text = _case_text(case).lower()
     title = (case.get("title") or "").lower()
     m = re.search(r"Value: ([^ ,;]+)", case.get("test_data", "") or "")
@@ -670,9 +745,7 @@ def _invalid_value(f: dict, case: dict) -> str:
         return "abc"
     if f.get("maxlength") and str(f["maxlength"]).isdigit() and re.search(r"max|long|characters|length", text):
         return "x" * (int(f["maxlength"]) + 1)
-    if f.get("required"):
-        return ""
-    return "!!invalid!!"
+    return None
 
 
 def _quoted(text: str) -> list[str]:
@@ -685,45 +758,120 @@ RISKY_SUBMIT = re.compile(r"(?i)\b(proceed|pay|payment|place order|order|checkou
 def _native_check(f: dict, case: dict) -> bool:
     """True when the browser itself can reject the bad value (no submit needed)."""
     title = (case.get("title") or "").lower()
+    if f.get("kind") == "select":
+        return bool(f.get("required"))
     if re.search(r"mandatory|required|empty|blank", title):
         return bool(f.get("required"))
     return f.get("data_type") in ("email", "number", "range", "url") or bool(f.get("pattern") or f.get("min") or f.get("max"))
 
 
-def plan_case(case: dict, fields: list[dict], allow_irreversible: bool = False) -> dict:
-    """Decide fills, the button to press and the checks for one case."""
+FIELD_RULE = re.compile(r"(?i)\b(accepts?|valid|mandatory|required|optional|between|at least|at most|must be|must match|needs at|minimum|maximum|whole numbers?)\b")
+OUTCOME_RULE = re.compile(r"(?i)\b(premium|discount|surcharge|loading|price|pricing|total|calculat\w*|rates?|tax|fee|safely|special characters|double|email is sent|existing)\b")
+MISSING_VALUE = re.compile(r"(?i)\b(mandatory|required|empty|blank|missing|left out)\b")
+
+
+def _blank_option(f: dict) -> str | None:
+    """The option of a list that means "nothing chosen", when the list has one."""
+    first = str((f.get("options") or ["?"])[0]).strip()
+    return first if re.match(r"(?i)^(|-+.*|(please )?(select|choose|pick)\b.*)$", first) else None
+
+
+def _why_not_verified(case: dict, plan: dict) -> str:
+    """Why this plan cannot tell a right result from a wrong one. Empty when it has a real check.
+
+    A test that cannot see the expected result must never count as passed.
+    """
+    title, tt = case.get("title", ""), case.get("test_type")
+    if plan["title"] or plan["texts"] or plan["present"] or plan["signed_out"]:
+        return ""
+    if tt == "Security":
+        if plan["security"]:
+            return ""
+        if re.search(r"(?i)without signing in", title):
+            return "this is the sign-in screen itself, or exploration did not record a sign-in form."
+        if re.search(r"(?i)permission|role", title):
+            return "this needs a second test account with a lower role."
+        if re.search(r"(?i)session|expire", title):
+            return "this needs the session timeout to pass and a look at the responses."
+        return "the screen has no text field and button to send this input with."
+    if plan["error"] is not None:
+        return ""
+    if tt == "Pricing and rating":
+        return "the case has no expected amount to compare with. Add a column such as Expected premium to the rate table."
+    if tt == "Integration and API":
+        return "a browser test cannot check API responses. Upload a Postman collection to get API tests."
+    if tt == "Data integrity":
+        return "the test cannot find where the saved record is shown again."
+    if re.match(r"(?i)decision table|state transitions", title):
+        return "the case does not say which values to enter and which result to expect."
+    return "the case does not name a result the test can look for on the screen. Add the exact text or value to the expected result."
+
+
+def plan_case(case: dict, fields: list[dict], allow_irreversible: bool = False, login: dict | None = None, path: str = "") -> dict:
+    """Decide fills, the button to press and the checks for one case.
+
+    plan["error"]: True expects a rejection, False expects the input to be accepted, None has no form check.
+    plan["skip"] is set when a person must do it. plan["unverified"] is set when no check can prove the result.
+    """
+    login = login or {}
     data = _parse_data(case)
     fillable = [f for f in fields if _fillable(f)]
     target = _target_field(case, fields)
-    text = _case_text(case)
+    text, title, tt = _case_text(case), case.get("title", ""), case.get("test_type")
     err = _expect_error(case)
     form = [f for f in fillable if not _is_widget(f)]
-    plan = {"fills": [], "submit": None, "error": err, "title": "", "texts": [], "target": target}
+    plan = {"fills": [], "submit": None, "error": err, "title": "", "texts": [], "target": target, "present": [], "signed_out": "", "security": ""}
     buttons = [f for f in fields if f.get("kind") == "button" and not f.get("irreversible")]
-    if target is not None and _is_widget(target):
+    unverified = ""
+    boundary = re.search(r"Value: ([^ ,;]+)", case.get("test_data", "") or "") if tt == "Boundary and edge" else None
+
+    def bad_value(f: dict) -> str | None:
+        """The invalid value for the field under test, or None when the case does not say what is invalid."""
+        if f.get("kind") == "select":
+            return _blank_option(f) if MISSING_VALUE.search(title) else None
+        if f.get("sensitive"):
+            return "" if MISSING_VALUE.search(title) else None
+        return _invalid_value(f, case)
+
+    if re.search(r"(?i)without signing in|needs a signed-in user|must (be signed|sign|log) in", title):
+        # Open the screen, drop the session and load it again. The sign-in form must come back.
+        if login.get("password") and (not path or path.rstrip("/") != str(login.get("login_path") or "").rstrip("/")):
+            plan["signed_out"] = login["password"]
+        plan["error"] = None
+    elif target is not None and _is_widget(target):
         v, env = _value_for(target, data, case)
         if err is True and not _has_data(target, data):
-            v, env = _invalid_value(target, case), False
+            v, env = bad_value(target), False
+            if v is None:
+                v, unverified = "", "the case does not say which value is wrong."
         plan["fills"] = [(target, v, env)]
         if target.get("kind") != "select":
             plan["submit"] = next((b for b in buttons if SEARCH_BUTTON.search(b.get("label", "") + " " + b.get("name", ""))), None)
-    elif form and (target is not None or (FORM_WORDS.search(text) and not PAGE_WORDS.search(case.get("title", "")))):
+    elif form and (target is not None or any(_has_data(f, data) for f in form) or (tt == "Security" and re.search(r"(?i)inject|script|xss", title))
+                   or (FORM_WORDS.search(text) and not PAGE_WORDS.search(title))):
         for f in form:
             v, env = _value_for(f, data, case)
-            if f is target and err is True and not env and not _has_data(f, data):
-                v = _invalid_value(f, case)
-            elif err is True and not env and target is not None and v == "" and f is not target:
-                v = str(f.get("sample") or "Test value")  # only the field under test is wrong
+            if _has_data(f, data):
+                pass
+            elif f is target and err is True:
+                v, env = bad_value(f), False
+                if v is None:
+                    v, unverified = str(f.get("sample") or ""), "the case does not say which value is wrong."
+            elif f is target and boundary:
+                v = boundary.group(1)
+            elif f is target and re.search(r"(?i)\bis optional\b", title) and f.get("kind") != "select":
+                v = ""  # the rule says the form is accepted without this value
+            elif not env and target is not None and tt != "Security":
+                v = str(f.get("sample") or "Test value")  # only the field under test changes
             plan["fills"].append((f, v, env))
         if err is True and target is None and not any(_has_data(f, data) for f in form):
-            # No field named and no invalid value given: test the commonest rule, a missing required value.
+            # No field named and no invalid value given. Only "a required value is missing" can be tested.
             req_field = next((i for i, (f, v, env) in enumerate(plan["fills"]) if f.get("required") and not env and f.get("kind") != "select"), None)
-            if req_field is not None:
-                f, _, env = plan["fills"][req_field]
-                plan["fills"][req_field] = (f, "", env)
-                plan["target"] = f
+            if req_field is not None and (MISSING_VALUE.search(title) or re.search(r"(?i)\binvalid data\b", title)):
+                plan["fills"] = [(f, "" if i == req_field else (v if env else str(f.get("sample") or "Test value")), env) for i, (f, v, env) in enumerate(plan["fills"])]
+                plan["target"] = plan["fills"][req_field][0]
             else:
-                plan["skip"] = "The case does not say which field or value is wrong. A person picks the invalid input."
+                unverified = "the case does not say which field or value is wrong. Name the field and the invalid value in the test data."
         form_buttons = [b for b in buttons if not SEARCH_BUTTON.search(b.get("label", "") + " " + b.get("name", "")) or not any(_is_widget(f) for f in fillable)]
         # Only a button that reads like a submit. Never a menu, avatar or header button picked by position.
         plan["submit"] = next((b for b in form_buttons if SUBMIT_LABEL.search(b.get("label", "") + " " + b.get("name", ""))), None)
@@ -731,27 +879,70 @@ def plan_case(case: dict, fields: list[dict], allow_irreversible: bool = False) 
         if plan["submit"] is None and risky is not None:
             if allow_irreversible:
                 plan["submit"] = risky
-            elif err is True and not (target is not None and _native_check(target, case)):
+            elif err is not True or not (target is not None and _native_check(target, case)):
                 plan["skip"] = (f"The form is sent with '{risky.get('label', '').strip()}', which AutoQA Studio treats as irreversible. "
                                 "Allow irreversible actions on this test environment to automate this check.")
     else:
         # A page level check (title, heading, content, links): open the page and look, change nothing.
         if err is True:
-            plan["error"] = None
-    if re.search(r"(?i)\btitle\b", case.get("title", "")):
-        q = _quoted(case.get("title", ""))
+            unverified = "the case does not say which field or value is wrong, or exploration found no form on this screen."
+        plan["error"] = None
+        if re.search(r"(?i)opens and shows its controls", title):
+            plan["present"] = [f for f in fields if f.get("kind") in ("input", "textarea", "select", "button") and f.get("data_type") not in ("hidden", "file")][:5]
+    if re.search(r"(?i)\btitle\b", title):
+        q = _quoted(title)
         plan["title"] = q[0] if q else ""
-    elif re.search(r"(?i)\b(heading|shows|displays|label)\b", case.get("title", "")):
-        plan["texts"] = _quoted(case.get("title", ""))[:1]
+    elif re.search(r"(?i)\b(heading|shows|displays|label)\b", title):
+        plan["texts"] = _quoted(title)[:1]
     exp = _expected_text(case)
     if exp:
         plan["texts"].append(exp)
+        unknown = [k for k in data if not re.match(r"(?i)\s*(expected|example|case|test case|row|no\.?$|#|id$|ref\b|s\.? ?no|notes?$|comments?$)", k) and not any(_has_data(f, {k: data[k]}) for f in fillable)]
+        if unknown:
+            unverified = f"the screen has no field named {', '.join(unknown[:4])}, so the example cannot be entered."
+        elif plan["submit"] is None and not plan.get("skip"):
+            unverified = "exploration found no button that runs the calculation."
+
+    if tt == "Security" and not plan["signed_out"]:
+        kind = "xss" if re.search(r"(?i)script|xss", title) else "sql" if re.search(r"(?i)inject", title) else ""
+        typed = any(not env and ("<script>" in v or "OR '1'='1" in v) for f, v, env in plan["fills"])
+        plan["security"] = kind if typed and plan["submit"] is not None else ""
+    if plan["error"] is True and not unverified and not plan.get("skip") and plan["submit"] is None:
+        about = plan["target"]
+        if not (about is not None and _native_check(about, case)) and not any(_has_data(f, data) for f in form):
+            unverified = "exploration found no button that sends the form."
+    if plan["error"] is False:
+        label = ((plan["target"] or {}).get("label") or "").strip().rstrip("*").strip().lower()
+        plain = re.sub(r"\s*\([^)]*\)", "", title.lower())
+        # "Accepted" is only a result when the case is about the input of a field and the form is really sent.
+        about_input = tt in ("Positive", "Boundary and edge") and plan["target"] is not None and FIELD_RULE.search(title) and not OUTCOME_RULE.search(re.sub(re.escape(label) if label else r"$^", "", plain))
+        whole_form = tt == "Positive" and re.search(r"(?i)submits? with valid", title)
+        value_named = tt in ("Positive", "Boundary and edge") and any(_has_data(f, data) for f in form)
+        boundary_on_field = boundary is not None and plan["target"] is not None
+        sent = plan["submit"] is not None and plan["fills"]
+        if not (sent and (about_input or whole_form or value_named or boundary_on_field)) and not plan.get("skip"):
+            plan["error"] = None
+    if tt == "Boundary and edge" and plan["target"] is None and not any(_has_data(f, data) for f in form):
+        unverified = "the case does not name the field this limit belongs to."
+    if plan["submit"] is not None:
+        plan["fills"] = [(f, v if env or _has_data(f, data) else _fresh_sample(f, v), env) for f, v, env in plan["fills"]]
+    unverified = unverified or ("" if plan.get("skip") else _why_not_verified(case, plan))
+    if unverified:
+        plan["unverified"] = unverified
+        plan["skip"] = NOT_VERIFIED + unverified
     return plan
 
 
 # --------------------------------------------------------------------------- tests
 
 
+#: Shown when a screen opens without a session. Triage asks a person, because some screens are public on purpose.
+OPEN_MSG = "OPENED WITHOUT SIGN-IN: the screen did not ask to sign in after the session was removed"
+NO_ALERT_JAVA = ("        assertTrue(org.openqa.selenium.support.ui.ExpectedConditions.alertIsPresent().apply(driver) == null, "
+                 "\"Script from user input ran in the page\");")
+
+
+@fresh_values
 def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> GenFile:
     """One test file per feature. ``page`` is {name, url, elements}."""
     fields = _fields(page.get("elements", []))
@@ -761,15 +952,31 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
     auto = [c for c in cases if c.get("automation_candidate", True) and c.get("test_type") in AUTOMATABLE]
     manual = [c for c in cases if c not in auto]
     allow_irr = bool(profile.get("allow_irreversible"))
-    plans = {id(c): plan_case(c, fields, allow_irr) for c in auto}
+    login = profile.get("login") or {}
+    path = re.sub(r"[?#].*$", "", re.sub(r"^https?://[^/]+", "", page.get("url") or "")) or "/"
+    plans = {id(c): plan_case(c, fields, allow_irr, login, path) for c in auto}
     if page.get("journey_end"):
         # A confirmation screen exists only after the journey (an order id in the address). The end-to-end test checks it.
         for c in auto:
             plans[id(c)]["skip"] = ("This screen is reached only at the end of the full journey. "
                                     "The end-to-end journey test opens it and checks its heading.")
+            plans[id(c)].pop("unverified", None)
+    unverified = {c["key"]: plans[id(c)]["unverified"] for c in auto if plans[id(c)].get("unverified")}
     blocked = [c for c in auto if plans[id(c)].get("skip")]
     auto = [c for c in auto if c not in blocked]
     manual = [dict(c, _skip_reason=plans[id(c)]["skip"]) for c in blocked] + manual
+
+    def waits(plan: dict) -> bool:
+        """The check looks for something that must not appear, so the test first waits until the app has answered."""
+        return bool(plan["submit"]) and (plan["error"] is False or bool(plan["security"]))
+
+    def network_import(names: list[str]) -> str:
+        if not any(waits(plans[id(c)]) for c in auto):
+            return ""
+        module = _rel_import(tdir, network_path(profile).rsplit(".", 1)[0])
+        if lang == "typescript" or tool == "cypress":
+            return f"\nimport {{ {', '.join(names)} }} from '{module}';"
+        return f"\nconst {{ {', '.join(names)} }} = require('{module}');"
 
     def why(c: dict, default: str) -> str:
         return c.get("_skip_reason") or default
@@ -787,58 +994,85 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
         blocks = []
         for c in auto:
             plan = plans[id(c)]
-            body = [f"    const p = new {cls}(page);", "    await p.open();"]
+            body = [f"    const p = new {cls}(page);"]
+            if plan["security"] == "xss":
+                body.append("    let scriptRan = false;\n    page.on('dialog', async (dialog) => {\n      scriptRan = true;\n      await dialog.dismiss();\n    });")
+            body.append("    await p.open();")
             for f, v, env in plan["fills"]:
                 arg = f"process.env.{v} ?? ''" if env else js_str(v)
                 body.append(f"    await p.{'select' if f.get('kind') == 'select' else 'fill'}{pascal(f['ident'])}({arg});")
             if plan["submit"]:
-                body.append(f"    await p.click{pascal(plan['submit']['ident'])}();")
+                click = f"p.click{pascal(plan['submit']['ident'])}()"
+                body.append(f"    await settle(page, () => {click});" if waits(plan) else f"    await {click};")
             err = plan["error"]
             if err is True:
                 body.append(f"    await expect(page.locator({js_str(REJECT_SELECTOR_VISIBLE)}).first()).toBeVisible();")
             elif err is False:
-                body.append(f"    await expect(page.locator({js_str(ERROR_SELECTOR_VISIBLE)})).toHaveCount(0);")
+                body.append(f"    await expect(page.locator({js_str(ACCEPT_SELECTOR_VISIBLE)})).toHaveCount(0);")
+            for f in plan["present"]:
+                body.append(f"    await expect(p.{f['ident']}).toBeVisible();")
+            if plan["signed_out"]:
+                body += ["    // Drop the session, then load the same address again.", "    await page.context().clearCookies();",
+                         "    await page.evaluate(() => { localStorage.clear(); sessionStorage.clear(); });", "    await page.reload();",
+                         f"    await expect(page.locator({js_str(plan['signed_out'])}).first(), {js_str(OPEN_MSG)}).toBeVisible();"]
             if plan["title"]:
                 body.append(f"    await expect(page).toHaveTitle(new RegExp({js_str(re.escape(plan['title']))}));")
             for t in plan["texts"]:
                 body.append(f"    await expect(page.locator('body')).toContainText({js_str(t)});")
-            if c.get("test_type") == "Security":
-                body.append("    page.on('dialog', () => { throw new Error('Script executed from user input'); });")
-                body.append("    await expect(page.locator('body')).not.toContainText(/SQL|syntax error|stack trace/i);")
+            if plan["security"] == "xss":
+                body.append("    expect(scriptRan, 'Script from user input ran in the page').toBe(false);")
+            if plan["security"]:
+                body.append(f"    await expect(page.locator('body')).not.toContainText(/{SQL_ERROR}/i);")
             blocks.append(f"  test({js_str(c['key'] + ' ' + c['title'])}, async ({{ page }}) => {{\n{steps_comment(c, '    // ')}\n" + "\n".join(body) + "\n  });")
         for c in manual:
             blocks.append(f"  test.fixme({js_str(c['key'] + ' ' + c['title'])}, async () => {{\n{steps_comment(c, '    // ')}\n    // {comment_safe(why(c, 'Needs human review: not an automation candidate.'))}\n  }});")
         imp_page = _rel_import(tdir, f"{page_dir(profile)}/{page_file(cls, profile)}")
         head = f"import {{ test, expect }} from '@playwright/test';\nimport {{ {cls} }} from '{imp_page}';" if ts else f"const {{ test, expect }} = require('@playwright/test');\nconst {{ {cls} }} = require('{imp_page}');"
+        head += network_import(["settle"])
         code = f"{head}\n\ntest.describe({js_str(feature)}, () => {{\n" + "\n\n".join(blocks) + "\n});\n"
-        return GenFile(f"{tdir}/{snake(feature).replace('_', '-')}.spec.{ext(profile)}", code, "web")
+        return GenFile(f"{tdir}/{snake(feature).replace('_', '-')}.spec.{ext(profile)}", code, "web", unverified=unverified)
     if tool == "playwright" and lang == "python":
         blocks = []
         mod = page_dir(profile).replace("/", ".")
+        py_network = ""
+        if any(waits(plans[id(c)]) for c in auto):
+            py_network = f"from {support_module(profile)}.network import {'settle' if tool == 'playwright' else 'track_requests, wait_for_requests'}\n"
         for c in auto:
             plan = plans[id(c)]
-            body = [f"    p = {cls}(page)", "    p.open()"]
+            body = [f"    p = {cls}(page)"]
+            if plan["security"] == "xss":
+                body.append("    dialogs = []\n    page.on('dialog', lambda dialog: (dialogs.append(dialog.message), dialog.dismiss()))")
+            body.append("    p.open()")
             for f, v, env in plan["fills"]:
                 arg = f"os.environ.get({py_str(v)}, '')" if env else py_str(v)
                 body.append(f"    p.{'select' if f.get('kind') == 'select' else 'fill'}_{f['snake']}({arg})")
             if plan["submit"]:
-                body.append(f"    p.click_{plan['submit']['snake']}()")
+                click = f"p.click_{plan['submit']['snake']}"
+                body.append(f"    settle(page, {click})" if waits(plan) else f"    {click}()")
             err = plan["error"]
             if err is True:
                 body.append(f"    expect(page.locator({py_str(REJECT_SELECTOR_VISIBLE)}).first).to_be_visible()")
             elif err is False:
-                body.append(f"    expect(page.locator({py_str(ERROR_SELECTOR_VISIBLE)})).to_have_count(0)")
+                body.append(f"    expect(page.locator({py_str(ACCEPT_SELECTOR_VISIBLE)})).to_have_count(0)")
+            for f in plan["present"]:
+                body.append(f"    expect(p.{f['snake']}).to_be_visible()")
+            if plan["signed_out"]:
+                body += ["    # Drop the session, then load the same address again.", "    page.context.clear_cookies()",
+                         "    page.evaluate('() => { localStorage.clear(); sessionStorage.clear(); }')", "    page.reload()",
+                         f"    expect(page.locator({py_str(plan['signed_out'])}).first, {py_str(OPEN_MSG)}).to_be_visible()"]
             if plan["title"]:
                 body.append(f"    expect(page).to_have_title(re.compile(re.escape({py_str(plan['title'])})))")
             for t in plan["texts"]:
                 body.append(f"    expect(page.locator('body')).to_contain_text({py_str(t)})")
-            if c.get("test_type") == "Security":
-                body.append("    expect(page.locator('body')).not_to_contain_text(re.compile('SQL|syntax error|stack trace', re.I))")
+            if plan["security"] == "xss":
+                body.append("    assert not dialogs, 'Script from user input ran in the page'")
+            if plan["security"]:
+                body.append(f"    expect(page.locator('body')).not_to_contain_text(re.compile({py_str(SQL_ERROR)}, re.I))")
             blocks.append(f"def test_{snake(c['key'])}_{snake(c['title'])[:60]}(page: Page) -> None:\n{steps_comment(c, '    # ')}\n" + "\n".join(body))
         for c in manual:
             blocks.append(f"@pytest.mark.skip(reason={py_str(why(c, 'Needs human review: not an automation candidate'))})\ndef test_{snake(c['key'])}_{snake(c['title'])[:60]}() -> None:\n{steps_comment(c, '    # ')}\n    pass")
-        code = f"import os\nimport re\n\nimport pytest\nfrom playwright.sync_api import Page, expect\n\nfrom {mod}.{snake(cls)} import {cls}\n\n\n" + "\n\n\n".join(blocks) + "\n"
-        return GenFile(f"{tdir}/test_{snake(feature)}.py", code, "web")
+        code = f"import os\nimport re\n\nimport pytest\nfrom playwright.sync_api import Page, expect\n\nfrom {mod}.{snake(cls)} import {cls}\n{py_network}\n\n" + "\n\n\n".join(blocks) + "\n"
+        return GenFile(f"{tdir}/test_{snake(feature)}.py", code, "web", unverified=unverified)
     if lang == "java":
         pkg = java_pkg(profile)
         junit = profile.get("runner") == "junit5"
@@ -846,25 +1080,54 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
         for c in auto:
             plan = plans[id(c)]
             if tool == "playwright":
-                body = [f"        {cls} p = new {cls}(page);", "        p.open();"]
+                body = [f"        {cls} p = new {cls}(page);"]
+                if plan["security"] == "xss":
+                    body.append("        java.util.List<String> dialogs = new java.util.ArrayList<>();\n        page.onDialog(dialog -> {\n            dialogs.add(dialog.message());\n            dialog.dismiss();\n        });")
+                body.append("        p.open();")
             else:
                 body = [f"        {cls} p = new {cls}(driver);", "        p.open();"]
             for f, v, env in plan["fills"]:
                 arg = f"Credentials.env({java_str(v)})" if env else java_str(v)
                 body.append(f"        p.{'select' if f.get('kind') == 'select' else 'fill'}{pascal(f['ident'])}({arg});")
             if plan["submit"]:
-                body.append(f"        p.click{pascal(plan['submit']['ident'])}();")
+                click = f"p.click{pascal(plan['submit']['ident'])}()"
+                if waits(plan) and tool == "playwright":
+                    body.append(f"        Network.settle(page, () -> {click});")
+                elif waits(plan):
+                    body += ["        Network.trackRequests(driver);", f"        {click};"]
+                    if plan["security"] == "xss":
+                        body.append(NO_ALERT_JAVA)
+                    body.append("        Network.waitForRequests(driver);")
+                    if plan["security"] == "xss":
+                        body.append(NO_ALERT_JAVA)
+                else:
+                    body.append(f"        {click};")
             err = plan["error"]
+            if plan["signed_out"]:
+                body.append("        // Drop the session, then load the same address again.")
+                sel = java_str(plan["signed_out"])
+                if tool == "playwright":
+                    body += ["        page.context().clearCookies();", "        page.evaluate(\"() => { localStorage.clear(); sessionStorage.clear(); }\");", "        page.reload();",
+                             f"        try {{\n            page.locator({sel}).first().waitFor();\n        }} catch (com.microsoft.playwright.TimeoutError e) {{\n            throw new AssertionError({java_str(OPEN_MSG)});\n        }}"]
+                else:
+                    body += ["        driver.manage().deleteAllCookies();", "        ((org.openqa.selenium.JavascriptExecutor) driver).executeScript(\"localStorage.clear(); sessionStorage.clear();\");", "        driver.navigate().refresh();",
+                             f"        assertTrue(p.isVisible(By.cssSelector({sel})), {java_str(OPEN_MSG)});"]
+            for f in plan["present"]:
+                if tool == "playwright":
+                    body.append(f"        assertThat(p.{f['ident']}).isVisible();")
+                else:
+                    shown = f"p.{f['ident']}.isDisplayed()" if profile.get("page_factory") else f"p.isVisible({cls}.{f['ident']})"
+                    body.append(f"        assertTrue({shown}, {java_str((f.get('label') or f['ident']) + ' should be shown')});")
             if tool == "playwright":
                 if err is True:
                     body.append(f"        assertThat(page.locator({java_str(REJECT_SELECTOR_VISIBLE)}).first()).isVisible();")
                 elif err is False:
-                    body.append(f"        assertThat(page.locator({java_str(ERROR_SELECTOR_VISIBLE)})).hasCount(0);")
+                    body.append(f"        assertThat(page.locator({java_str(ACCEPT_SELECTOR_VISIBLE)})).hasCount(0);")
             else:
                 if err is True:
                     body.append(f"        assertTrue(p.isVisible(By.cssSelector({java_str(REJECT_SELECTOR)})), \"Validation error should be shown\");")
                 elif err is False:
-                    body.append(f"        assertTrue(driver.findElements(By.cssSelector({java_str(ERROR_SELECTOR)})).stream().noneMatch(e -> e.isDisplayed()), \"No validation error expected\");")
+                    body.append(f"        assertTrue(driver.findElements(By.cssSelector({java_str(ACCEPT_SELECTOR)})).stream().noneMatch(e -> e.isDisplayed()), \"No validation error expected\");")
             if plan["title"] and tool == "playwright":
                 body.append(f"        assertThat(page).hasTitle(java.util.regex.Pattern.compile(java.util.regex.Pattern.quote({java_str(plan['title'])})));")
             elif plan["title"]:
@@ -874,6 +1137,14 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
                     body.append(f"        assertThat(page.locator(\"body\")).containsText({java_str(exp_text)});")
                 else:
                     body.append(f"        new org.openqa.selenium.support.ui.WebDriverWait(driver, java.time.Duration.ofSeconds(10)).until(d -> d.findElement(By.tagName(\"body\")).getText().contains({java_str(exp_text)}));")
+            if plan["security"] == "xss" and tool == "playwright":
+                body.append("        if (!dialogs.isEmpty()) throw new AssertionError(\"Script from user input ran in the page\");")
+            if plan["security"]:
+                pat = f"java.util.regex.Pattern.compile({java_str(SQL_ERROR)}, java.util.regex.Pattern.CASE_INSENSITIVE)"
+                if tool == "playwright":
+                    body.append(f"        assertThat(page.locator(\"body\")).not().containsText({pat});")
+                else:
+                    body.append(f"        assertTrue(!{pat}.matcher(driver.findElement(By.tagName(\"body\")).getText()).find(), \"No database or server error expected\");")
             ann = f"    @Test\n    @DisplayName({java_str(c['key'] + ' ' + c['title'])})" if junit else f"    @Test(description = {java_str(c['key'] + ' ' + c['title'])})"
             if standard(profile):
                 # The standard BaseTest opens a fresh browser for every test method. Take it as a local variable.
@@ -887,15 +1158,19 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
         else:
             imports = "import org.openqa.selenium.By;\n" + ("import static org.junit.jupiter.api.Assertions.assertTrue;\n" if junit else "import static org.testng.Assert.assertTrue;\n")
         imports += "import org.junit.jupiter.api.*;\n" if junit else "import org.testng.annotations.Test;\n"
+        if any(waits(plans[id(c)]) for c in auto):
+            imports += f"import {pkg}.support.Network;\n"
         if standard(profile):
             imports += "import com.microsoft.playwright.Page;\n" if tool == "playwright" else "import org.openqa.selenium.WebDriver;\n"
         code = f"package {java_test_pkg(tdir) if standard(profile) else pkg + '.tests'};\n\n{imports}import {pkg}.base.BaseTest;\nimport {pkg}.pages.{cls};\nimport {pkg}.support.Credentials;\n\npublic class {feat}Test extends BaseTest {{\n\n" + "\n\n".join(blocks) + "\n}\n"
-        return GenFile(f"{tdir}/{feat}Test.java", code, "web")
+        return GenFile(f"{tdir}/{feat}Test.java", code, "web", unverified=unverified)
     if tool == "cypress":
         blocks = []
         for c in auto:
             plan = plans[id(c)]
             body = [f"    const p = new {cls}().open();"]
+            if plan["security"] == "xss":
+                body.insert(0, "    cy.on('window:alert', () => { throw new Error('Script from user input ran in the page'); });")
             for f, v, env in plan["fills"]:
                 arg = f"Cypress.env({js_str(v)})" if env else js_str(v)
                 if v == "" and not env:
@@ -903,28 +1178,38 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
                     continue
                 body.append(f"    p.{'select' if f.get('kind') == 'select' else 'fill'}{pascal(f['ident'])}({arg});")
             if plan["submit"]:
-                body.append(f"    p.click{pascal(plan['submit']['ident'])}();")
+                click = f"p.click{pascal(plan['submit']['ident'])}()"
+                body.append(f"    settle(() => {click});" if waits(plan) else f"    {click};")
             err = plan["error"]
+            for f in plan["present"]:
+                body.append(f"    p.{f['ident']}().should('be.visible');")
+            if plan["signed_out"]:
+                body += ["    // Drop the session, then load the same address again.", "    cy.clearCookies();", "    cy.clearLocalStorage();",
+                         "    cy.window().then((win) => win.sessionStorage.clear());", "    cy.reload();",
+                         f"    cy.get('body').should(($body) => {{\n      expect($body.find({js_str(plan['signed_out'])}).length, {js_str(OPEN_MSG)}).to.be.greaterThan(0);\n    }});"]
             if err is True:
                 body.append(f"    cy.get({js_str(REJECT_SELECTOR)}).filter(':visible').should('have.length.greaterThan', 0);")
             elif err is False:
-                body.append(f"    cy.get('body').find({js_str(ERROR_SELECTOR)}).filter(':visible').should('have.length', 0);")
+                body.append(f"    cy.get('body').should(($body) => {{\n      expect($body.find({js_str(ACCEPT_SELECTOR)}).filter(':visible').length, 'validation errors shown').to.equal(0);\n    }});")
             if plan["title"]:
                 body.append(f"    cy.title().should('include', {js_str(plan['title'])});")
             for t in plan["texts"]:
                 body.append(f"    cy.contains({js_str(t)}).should('be.visible');")
-            if c.get("test_type") == "Security":
-                body.append("    cy.on('window:alert', () => { throw new Error('Script executed from user input'); });")
+            if plan["security"]:
+                body.append(f"    cy.get('body').invoke('text').should('not.match', /{SQL_ERROR}/i);")
             blocks.append(f"  it({js_str(c['key'] + ' ' + c['title'])}, () => {{\n{steps_comment(c, '    // ')}\n" + "\n".join(body) + "\n  });")
         for c in manual:
             blocks.append(f"  it.skip({js_str(c['key'] + ' ' + c['title'])}, () => {{\n{steps_comment(c, '    // ')}\n    // {comment_safe(why(c, 'Needs human review.'))}\n  }});")
         imp_page = _rel_import(tdir, f"{page_dir(profile)}/{page_file(cls, profile)}")
-        head = f"import {{ {cls} }} from '{imp_page}';"
+        head = f"import {{ {cls} }} from '{imp_page}';" + network_import(["settle"])
         code = f"{head}\n\ndescribe({js_str(feature)}, () => {{\n" + "\n\n".join(blocks) + "\n});\n"
-        return GenFile(f"{tdir}/{snake(feature).replace('_', '-')}.cy.{ext(profile)}", code, "web")
+        return GenFile(f"{tdir}/{snake(feature).replace('_', '-')}.cy.{ext(profile)}", code, "web", unverified=unverified)
     if lang == "python":  # selenium python
         blocks = []
         mod = page_dir(profile).replace("/", ".")
+        py_network = ""
+        if any(waits(plans[id(c)]) for c in auto):
+            py_network = f"from {support_module(profile)}.network import {'settle' if tool == 'playwright' else 'track_requests, wait_for_requests'}\n"
         for c in auto:
             plan = plans[id(c)]
             body = [f"    p = {cls}(driver, base_url)", "    p.open()"]
@@ -932,12 +1217,26 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
                 arg = f"os.environ.get({py_str(v)}, '')" if env else py_str(v)
                 body.append(f"    p.{'select' if f.get('kind') == 'select' else 'fill'}_{f['snake']}({arg})")
             if plan["submit"]:
-                body.append(f"    p.click_{plan['submit']['snake']}()")
+                click = f"    p.click_{plan['submit']['snake']}()"
+                no_alert = "    assert not EC.alert_is_present()(driver), 'Script from user input ran in the page'"
+                if waits(plan):
+                    body += ["    track_requests(driver)", click] + ([no_alert] if plan["security"] == "xss" else [])
+                    body += ["    wait_for_requests(driver)"] + ([no_alert] if plan["security"] == "xss" else [])
+                else:
+                    body.append(click)
+            for f in plan["present"]:
+                body.append(f"    assert p.is_visible(p.{f['snake'].upper()}), {py_str((f.get('label') or f['ident']) + ' should be shown')}")
+            if plan["signed_out"]:
+                body += ["    # Drop the session, then load the same address again.", "    driver.delete_all_cookies()",
+                         "    driver.execute_script('localStorage.clear(); sessionStorage.clear();')", "    driver.refresh()",
+                         f"    assert p.is_visible((By.CSS_SELECTOR, {py_str(plan['signed_out'])})), {py_str(OPEN_MSG)}"]
+            if plan["security"]:
+                body.append(f"    assert not re.search({py_str(SQL_ERROR)}, driver.find_element(By.TAG_NAME, 'body').text, re.I), 'No database or server error expected'")
             err = plan["error"]
             if err is True:
                 body.append(f"    assert p.is_visible((By.CSS_SELECTOR, {py_str(REJECT_SELECTOR)})), 'Validation error should be shown'")
             elif err is False:
-                body.append(f"    assert not [e for e in driver.find_elements(By.CSS_SELECTOR, {py_str(ERROR_SELECTOR)}) if e.is_displayed()], 'No validation error expected'")
+                body.append(f"    assert not [e for e in driver.find_elements(By.CSS_SELECTOR, {py_str(ACCEPT_SELECTOR)}) if e.is_displayed()], 'No validation error expected'")
             if plan["title"]:
                 body.append(f"    WebDriverWait(driver, 10).until(lambda d: {py_str(plan['title'])} in d.title)")
             for t in plan["texts"]:
@@ -945,8 +1244,8 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
             blocks.append(f"def test_{snake(c['key'])}_{snake(c['title'])[:60]}(driver, base_url) -> None:\n{steps_comment(c, '    # ')}\n" + "\n".join(body))
         for c in manual:
             blocks.append(f"@pytest.mark.skip(reason={py_str(why(c, 'Needs human review'))})\ndef test_{snake(c['key'])}_{snake(c['title'])[:60]}() -> None:\n{steps_comment(c, '    # ')}\n    pass")
-        code = f"import os\n\nimport pytest\nfrom selenium.webdriver.common.by import By\nfrom selenium.webdriver.support.ui import WebDriverWait\n\nfrom {mod}.{snake(cls)} import {cls}\n\n\n" + "\n\n\n".join(blocks) + "\n"
-        return GenFile(f"{tdir}/test_{snake(feature)}.py", code, "web")
+        code = f"import os\nimport re\n\nimport pytest\nfrom selenium.webdriver.common.by import By\nfrom selenium.webdriver.support import expected_conditions as EC\nfrom selenium.webdriver.support.ui import WebDriverWait\n\nfrom {mod}.{snake(cls)} import {cls}\n{py_network}\n\n" + "\n\n\n".join(blocks) + "\n"
+        return GenFile(f"{tdir}/test_{snake(feature)}.py", code, "web", unverified=unverified)
     # selenium js/ts with mocha or jest
     ts = lang == "typescript"
     jest = profile.get("runner") == "jest"
@@ -960,12 +1259,26 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
             arg = f"process.env.{v} ?? ''" if env else js_str(v)
             body.append(f"    await p.fill{pascal(f['ident'])}({arg});")
         if plan["submit"]:
-            body.append(f"    await p.click{pascal(plan['submit']['ident'])}();")
+            click = f"    await p.click{pascal(plan['submit']['ident'])}();"
+            no_alert = "    assert.ok(!(await driver.switchTo().alert().then(() => true, () => false)), 'Script from user input ran in the page');"
+            if waits(plan):
+                body += ["    await trackRequests(driver);", click] + ([no_alert] if plan["security"] == "xss" else [])
+                body += ["    await waitForRequests(driver);"] + ([no_alert] if plan["security"] == "xss" else [])
+            else:
+                body.append(click)
+        for f in plan["present"]:
+            body.append(f"    assert.ok(await p.isVisible({cls}.{f['ident']}), {js_str((f.get('label') or f['ident']) + ' should be shown')});")
+        if plan["signed_out"]:
+            body += ["    // Drop the session, then load the same address again.", "    await driver.manage().deleteAllCookies();",
+                     "    await driver.executeScript('localStorage.clear(); sessionStorage.clear();');", "    await driver.navigate().refresh();",
+                     f"    assert.ok(await p.isVisible(By.css({js_str(plan['signed_out'])})), {js_str(OPEN_MSG)});"]
+        if plan["security"]:
+            body.append(f"    assert.doesNotMatch(await driver.findElement(By.css('body')).getText(), /{SQL_ERROR}/i, 'No database or server error expected');")
         err = plan["error"]
         if err is True:
             body.append(f"    assert.ok(await p.isVisible(By.css({js_str(REJECT_SELECTOR)})), 'Validation error should be shown');")
         elif err is False:
-            body.append(f"    assert.strictEqual((await Promise.all((await driver.findElements(By.css({js_str(ERROR_SELECTOR)}))).map((e) => e.isDisplayed()))).filter(Boolean).length, 0, 'No validation error expected');")
+            body.append(f"    assert.strictEqual((await Promise.all((await driver.findElements(By.css({js_str(ACCEPT_SELECTOR)}))).map((e) => e.isDisplayed()))).filter(Boolean).length, 0, 'No validation error expected');")
         if plan["title"]:
             body.append(f"    await driver.wait(async () => (await driver.getTitle()).includes({js_str(plan['title'])}), 10000, {js_str('Expected the title to include ' + plan['title'])});")
         for t in plan["texts"]:
@@ -979,6 +1292,7 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
         head = f"import assert from 'node:assert';\nimport {{ By, WebDriver }} from 'selenium-webdriver';\nimport {{ createDriver }} from '{_rel_import(tdir, "src/support/driver")}';\nimport {{ {cls} }} from '{imp_page}';"
     else:
         head = f"const assert = require('node:assert');\nconst {{ By }} = require('selenium-webdriver');\nconst {{ createDriver }} = require('{_rel_import(tdir, "src/support/driver")}');\nconst {{ {cls} }} = require('{imp_page}');"
+    head += network_import(["trackRequests", "waitForRequests"])
     if jest:
         hooks = hooks.replace("beforeAll(async", "beforeAll(async").replace("});\n  afterAll", "}, 60000);\n  afterAll")
     if standard(profile):
@@ -991,12 +1305,13 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
     code = f"{head}\n\ndescribe({js_str(feature)}, function () {{\n" + ("  this.timeout(120000);\n" if not jest else "") + hooks + "\n" + "\n\n".join(blocks) + "\n});\n"
     if jest:
         code = code.replace("describe(" + js_str(feature) + ", function () {", "describe(" + js_str(feature) + ", () => {")
-    return GenFile(f"{tdir}/{snake(feature).replace('_', '-')}.{'test' if jest else 'spec'}.{ext(profile)}", code, "web")
+    return GenFile(f"{tdir}/{snake(feature).replace('_', '-')}.{'test' if jest else 'spec'}.{ext(profile)}", code, "web", unverified=unverified)
 
 
 # --------------------------------------------------------------------------- full journey
 
 
+@fresh_values
 def journey_test_file(feature: str, cases: list[dict], journey: dict, profile: dict) -> GenFile:
     """One end-to-end test that replays the journey recorded by exploration (Full journey mode).
 

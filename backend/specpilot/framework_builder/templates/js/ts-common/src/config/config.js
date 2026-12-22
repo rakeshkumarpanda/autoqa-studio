@@ -89,6 +89,11 @@ function setting(key, fallback = '') {
   return value === undefined || value === '' ? fallback : value;
 }
 
+/** Every setting whose name starts with the prefix, for example PM_ for values of a Postman collection. */
+function settingsStartingWith(prefix) {
+  return Object.fromEntries(Object.entries(merged).filter(([key]) => key.startsWith(prefix)).map(([key, value]) => [key, value ?? '']));
+}
+
 /** Stops the run early with a clear message when a required setting is missing. */
 function requireSetting(key) {
   const value = config[key];
@@ -98,4 +103,4 @@ function requireSetting(key) {
   return String(value);
 }
 
-module.exports = { config, masked, setting, requireSetting };
+module.exports = { config, masked, setting, settingsStartingWith, requireSetting };

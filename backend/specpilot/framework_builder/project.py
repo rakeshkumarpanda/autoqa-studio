@@ -796,7 +796,7 @@ def _support_files(p: dict) -> list[GenFile]:
         if tool == "cypress":
             files.append(GenFile(f"cypress/support/login.{x}", _CY_LOGIN.replace("__CFG__", _js_obj(_cfg(p.get("login"))))))
             if ts:
-                files.append(GenFile("cypress/support/login.d.ts", _CY_DTS))
+                files.append(GenFile("cypress/support/login-types.d.ts", _CY_DTS))
         else:
             files.append(GenFile(f"src/support/credentials.{x}", CREDS_TS if ts else _strip_ts(CREDS_TS)))
             files.extend(auth_files(p))
@@ -868,7 +868,7 @@ def adapt(f: GenFile, p: dict) -> GenFile:
         # TestNG runs the packages under tests, so API tests go to tests/api.
         path = path.replace(f"/{pkg_path}/api/", f"/{pkg_path}/tests/api/", 1)
         code = code.replace(f"package {java_pkg(p)}.api;", f"package {java_pkg(p)}.tests.api;", 1)
-    f = GenFile(path, code, f.kind, f.cases)
+    f = GenFile(path, code, f.kind, f.cases, f.unverified)
     for old, new in _RENAMES:
         code = code.replace(old, new)
     path, lang, tool = f.path, p["language"], p["tool"]
@@ -877,7 +877,15 @@ def adapt(f: GenFile, p: dict) -> GenFile:
         rel = posixpath.relpath("src/fixtures/test-fixtures", posixpath.dirname(path))
         code = code.replace("from '@playwright/test';", f"from '{rel}';", 1).replace("require('@playwright/test');", f"require('{rel}');", 1)
     browser_side = tool == "cypress" and (path.startswith("cypress/") or path.startswith("src/pages/"))
-    if path.endswith((".ts", ".js")) and browser_side:
+    if path.startswith("cypress/e2e/api/"):
+        # One request spans several lines and uses many settings, so all of them are read once before the tests.
+        names = sorted(set(re.findall(r"Cypress\.env\('(\w+)'\)", code)))
+        if names:
+            code = re.sub(r"Cypress\.env\('(\w+)'\) \?\? ", r"settings.\1 || ", code)
+            kind = ": Record<string, any>" if path.endswith(".ts") else ""
+            code = (f"/** Values from the settings, read once before the tests. */\nlet settings{kind} = {{}};\nbefore(() => {{\n"
+                    f"  cy.env([{', '.join(repr(n) for n in names)}]).then((values) => {{\n    settings = values;\n  }});\n}});\n\n") + code
+    elif path.endswith((".ts", ".js")) and browser_side:
         code = "\n".join(_cy_env_line(line) for line in code.split("\n"))
     elif path.endswith((".ts", ".js")) and not path.startswith("src/config/"):
         new = re.sub(r"process\.env\.(\w+)", r"setting('\1')", code)
@@ -895,7 +903,7 @@ def adapt(f: GenFile, p: dict) -> GenFile:
         if new != code:
             pkg = java_pkg(p)
             code = re.sub(r"^(package [\w.]+;\n)", rf"\1\nimport {pkg}.config.Config;\n", new, count=1, flags=re.M)
-    return GenFile(f.path, code, f.kind, f.cases)
+    return GenFile(f.path, code, f.kind, f.cases, f.unverified)
 
 
 # --------------------------------------------------------------------------- the project framework
@@ -911,7 +919,9 @@ def _cypress_config(code: str, ts: bool) -> str:
     code = _insert_after_imports(code, imp)
     cards = "".join(f"    {k}: setting('{k}'),\n" for k in ("SP_CARD_NUMBER", "SP_CARD_EXPIRY", "SP_CARD_CVV", "SP_CARD_NAME"))
     code = code.replace("    TEST_PASSWORD: config.password,\n",
-                        "    TEST_PASSWORD: config.password,\n    // Sandbox test card for full journey tests (published test cards only).\n" + cards, 1)
+                        "    TEST_PASSWORD: config.password,\n    // Sandbox test card for full journey tests (published test cards only).\n" + cards
+                        + "    // Values of the Postman collection, for the API tests.\n    ...settingsStartingWith('PM_'),\n", 1)
+    code = re.sub(r"(import|const) \{([^}]*)\bsetting\b", r"\1 {\2setting, settingsStartingWith", code, count=1)
     task = "      on('task', { otp: (site" + (": string" if ts else "") + ") => otpProvider().getOtp(site) });\n"
     return code.replace("      on('task', fileTasks);\n", "      on('task', fileTasks);\n" + task, 1)
 
@@ -953,7 +963,7 @@ Each test starts with a comment that names its test case, the requirement and ev
 def project_framework(profile: dict, project_name: str, base_url: str = "") -> list[GenFile]:
     """The standard framework plus the project layer, ready for generated pages and tests."""
     p = prepare_profile(profile)
-    deps = dict(API_DEPENDENCIES.get(p.get("api_library") or "", {})) if p.get("app_type") in ("api", "both") else {}
+    deps = dict(API_DEPENDENCIES.get(p.get("api_library") or "", {}))
     if p["language"] == "python":
         deps.update({"pyotp": "2.9.0", "requests": "2.32.5"})
     name = re.sub(r"[^a-z0-9-]+", "-", (project_name or "ui-tests").lower()).strip("-") or "ui-tests"

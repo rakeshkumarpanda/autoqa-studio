@@ -13,7 +13,7 @@ AutoQA Studio turns requirement documents and source code into reviewed test cas
 | Framework | Analyse your existing framework, or choose a new one in the wizard (Selenium, Playwright or Cypress with Java, Python, JavaScript or TypeScript, or API only). | G3 |
 | Exploration | A real browser signs in, records each screen, ranks locators and captures API calls. Test environments only. | |
 | Scripts | Page objects and tests in your framework's style, quality gates, download or pull request. | G4 |
-| Runs | Runs the suite, reruns failures to find flaky tests and classifies every failure. Product defects become suspected defects. | G5 |
+| Runs | Runs the suite, reruns only the failed tests to find flaky ones and classifies every failure. Test cases without a provable result are listed as Not verified. Each product defect has one record that turns to fixed or reopened in later runs. | G5 |
 | Reports | Coverage and traceability, run results, defects and AI usage as HTML, Excel and PDF. | |
 
 ## Quick start
@@ -59,7 +59,7 @@ The demo app is a motor insurance quote form with sign-in. Its rating code has t
 8. Scripts: Generate scripts, then Approve all drafts (or download the zip).
 9. Runs: choose LOCAL, untick Install dependencies if they are already installed, Run tests.
 
-You should see about 120 tests. The two rate manual worked examples that hit the planted bugs fail and are classed as Product defect. Everything else passes or is explained.
+You should see about 120 tests. The two rate manual worked examples that hit the planted bugs fail and are classed as Product defect. About 70 cases are listed as Not verified, because no automatic check can prove their expected result. Each one says why, and none of them counts as passed.
 
 ## AI providers
 

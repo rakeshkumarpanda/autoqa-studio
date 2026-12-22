@@ -38,7 +38,7 @@ export default function CodeReview({ project, reload }: TabProps) {
         }
       >
         <p className="muted small">
-          Findings are suspected until a person confirms them. Calculation differences compare approved pricing rules with constants in the code. Security and validation findings follow OWASP categories.
+          Findings are suspected until a person confirms them. Each problem has one record. It turns to fixed when a later run no longer finds it, and to reopened when it comes back. Calculation differences compare approved pricing rules with constants in the code. Security and validation findings follow OWASP categories.
         </p>
         {defects && defects.length === 0 && <Empty>No suspected defects yet.</Empty>}
         {defects && defects.length > 0 && (
@@ -64,7 +64,20 @@ export default function CodeReview({ project, reload }: TabProps) {
                     </td>
                     <td>
                       {d.title}
-                      <div className="small muted">{d.evidence}</div>
+                      {(d.seen_count > 1 || d.last_seen) && (
+                        <div className="small muted">
+                          Seen {d.seen_count || 1} {d.seen_count > 1 ? 'times' : 'time'}
+                          {d.last_seen ? `, last in ${d.last_seen}` : ''}
+                        </div>
+                      )}
+                      {(d.evidence || '').length > 220 ? (
+                        <details className="small muted">
+                          <summary>{d.evidence.slice(0, 160)}...</summary>
+                          <div style={{ whiteSpace: 'pre-wrap' }}>{d.evidence}</div>
+                        </details>
+                      ) : (
+                        <div className="small muted">{d.evidence}</div>
+                      )}
                     </td>
                     <td>{d.category}</td>
                     <td>
@@ -91,6 +104,11 @@ export default function CodeReview({ project, reload }: TabProps) {
                         <button className="small" onClick={() => set(d, 'rejected')}>
                           Reject
                         </button>
+                        {['confirmed', 'reopened'].includes(d.status) && (
+                          <button className="small" onClick={() => set(d, 'fixed')}>
+                            Mark fixed
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>

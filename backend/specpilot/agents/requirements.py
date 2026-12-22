@@ -190,17 +190,48 @@ def _next_keys(db: Session, project_id: int) -> dict[str, int]:
     return counts
 
 
+def _plain(text: str) -> str:
+    return re.sub(r"\W+", " ", (text or "").lower()).strip()
+
+
+def _same(a: dict, b: dict) -> bool:
+    return all(_plain(a.get(k, "")) == _plain(b.get(k, "")) for k in ("title", "description"))
+
+
+def _match(item: dict, rows: list[Requirement], used: set[int]) -> Requirement | None:
+    """The requirement this item was before: the same title, or the same place in the source with much the same words."""
+    title, ref = _plain(item["title"]), item["source_ref"]
+    free = [r for r in rows if r.id not in used]
+    same = [r for r in free if title in (_plain(r.title), _plain((r.generated or {}).get("title", "")))]
+    if same:
+        return min(same, key=lambda r: (r.source_ref != ref, r.status == "draft", r.id))
+    words = set(title.split()) | set(_plain(item["description"]).split())
+    best, score = None, 0.6
+    for r in free:
+        if r.status == "rejected" or r.kind != item["kind"] or not ref or r.source_ref != ref:
+            continue
+        old = r.generated or {"title": r.title, "description": r.description}
+        have = set(_plain(old.get("title", "")).split()) | set(_plain(old.get("description", "")).split())
+        s = len(words & have) / max(1, len(words | have))
+        if s >= score:
+            best, score = r, s
+    return best
+
+
 def save_items(db: Session, project: Project, items: list[dict], derived: bool, origin: str = "") -> list[Requirement]:
+    """Save generated requirements next to the ones already there.
+
+    An item that is already known updates its own record, so its key and its test cases stay valid.
+    Approved, rejected and hand-edited requirements are never overwritten. When the source now says
+    something else, the new wording waits in ``proposed`` for a person to accept.
+    """
     version = (db.scalar(select(func.max(Requirement.version)).where(Requirement.project_id == project.id)) or 0) + 1
-    # Replace earlier drafts of the same origin. Approved and rejected items stay.
-    for old in db.scalars(select(Requirement).where(Requirement.project_id == project.id, Requirement.status == "draft", Requirement.derived.is_(derived))):
-        from_explore = (old.source_ref or "").startswith(EXPLORE_REF)
-        if from_explore == (origin == "exploration"):
-            db.delete(old)
-    db.flush()
+    rows = [r for r in db.scalars(select(Requirement).where(Requirement.project_id == project.id, Requirement.derived.is_(derived)).order_by(Requirement.id))
+            if (r.source_ref or "").startswith(EXPLORE_REF) == (origin == "exploration")]
     counters = _next_keys(db, project.id)
     prefix = {"requirement": "REQ", "business_rule": "BR", "pricing_rule": "PR"}
-    saved = []
+    saved: list[Requirement] = []
+    used: set[int] = set()
     from ..ai.sanitize import requirement as _clean_req
 
     items = [x for x in (_clean_req(it) for it in (items or [])) if x]
@@ -208,19 +239,45 @@ def save_items(db: Session, project: Project, items: list[dict], derived: bool, 
         kind = it.get("kind") if it.get("kind") in prefix else "requirement"
         if kind == "pricing_rule" and project.domain not in ("insurance", "finance", "pricing") and not derived and not it.get("details"):
             kind = "business_rule"
-        counters[kind] += 1
-        req = Requirement(
-            project_id=project.id, key=f"{prefix[kind]}-{counters[kind]:03d}", kind=kind,
-            module=str(it.get("module", ""))[:200], feature=str(it.get("feature", ""))[:200],
-            title=str(it.get("title", ""))[:500] or "Untitled", description=str(it.get("description", "")),
-            source_ref=str(it.get("source_ref", ""))[:500], derived=derived,
-            confidence=to_confidence(it.get("confidence"), 1.0 if not derived else 0.5),
-            status="draft", version=version, details=it.get("details") or {},
-        )
-        db.add(req)
-        saved.append(req)
+        new = {
+            "kind": kind, "module": str(it.get("module", ""))[:200], "feature": str(it.get("feature", ""))[:200],
+            "title": str(it.get("title", ""))[:500] or "Untitled", "description": str(it.get("description", "")),
+            "source_ref": str(it.get("source_ref", ""))[:500], "details": it.get("details") or {},
+            "confidence": to_confidence(it.get("confidence"), 1.0 if not derived else 0.5),
+        }
+        text = {"title": new["title"], "description": new["description"]}
+        old = _match(new, rows, used)
+        if old is None:
+            counters[kind] += 1
+            old = Requirement(project_id=project.id, key=f"{prefix[kind]}-{counters[kind]:03d}", derived=derived, status="draft", version=version, generated=text, proposed={}, **new)
+            db.add(old)
+            db.flush()
+        else:
+            now_text = {"title": old.title, "description": old.description}
+            edited = bool(old.generated) and not _same(now_text, old.generated)
+            if old.status == "draft" and not edited:
+                for k, v in new.items():
+                    if k != "kind":  # the key starts with the kind, so both stay as they are
+                        setattr(old, k, v)
+                old.version, old.generated, old.proposed = version, text, {}
+            elif old.status != "rejected":
+                unchanged = _same(text, now_text) or (old.generated and _same(text, old.generated))
+                old.proposed = {} if unchanged else {**text, "details": new["details"], "source_ref": new["source_ref"]}
+                if unchanged and new["details"] and not old.details:
+                    old.details = new["details"]
+        used.add(old.id)
+        saved.append(old)
+    for r in rows:
+        # A draft nobody touched and the source no longer supports is out of date.
+        if r.id not in used and r.status == "draft" and (not r.generated or _same({"title": r.title, "description": r.description}, r.generated)):
+            db.delete(r)
     db.flush()
     return saved
+
+
+def change_notes(saved: list[Requirement]) -> list[str]:
+    n = sum(1 for r in saved if r.proposed)
+    return [f"{n} requirement(s) you approved or edited now read differently in the source. Your wording was kept. Open the Requirements tab to compare."] if n else []
 
 
 from ..field_rules import KIND_NAMES, invalid_values, kind_of  # noqa: E402
@@ -529,7 +586,7 @@ def run_from_exploration(db: Session, project: Project, ai: AILayer, progress=la
             it["source_ref"] = EXPLORE_REF + (ref or project.app_url)
     progress(80, "Saving requirements")
     saved = save_items(db, project, items, derived=True, origin="exploration")
-    return {"count": len(saved), "warnings": ai.warnings, "panel": report}
+    return {"count": len(saved), "warnings": ai.warnings + change_notes(saved), "panel": report}
 
 
 def run_from_documents(db: Session, project: Project, ai: AILayer, progress=lambda p, m="": None) -> dict:
@@ -549,7 +606,7 @@ def run_from_documents(db: Session, project: Project, ai: AILayer, progress=lamb
             break
         items.extend(result if isinstance(result, list) else result.get("items", []))
     saved = save_items(db, project, items, derived=False)
-    return {"count": len(saved), "warnings": ai.warnings}
+    return {"count": len(saved), "warnings": ai.warnings + change_notes(saved)}
 
 
 def run_from_code(db: Session, project: Project, ai: AILayer, progress=lambda p, m="": None) -> dict:
@@ -586,4 +643,4 @@ def run_from_code(db: Session, project: Project, ai: AILayer, progress=lambda p,
             result = ai.complete_json("requirements_from_code", SYSTEM_CODE, f"{scope}\n\n{chunk}", offline=lambda: [])
             items.extend(result if isinstance(result, list) else (result.get("items", []) if isinstance(result, dict) else []))
     saved = save_items(db, project, items, derived=True)
-    return {"count": len(saved), "warnings": ai.warnings}
+    return {"count": len(saved), "warnings": ai.warnings + change_notes(saved)}

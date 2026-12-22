@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { api, P } from '../../api';
 import { Badge, Card, Empty, Gate, JobButton, UploadButton, useData } from '../../components';
 import type { TabProps } from '../Project';
@@ -27,6 +27,7 @@ export default function TestCases({ project, reload }: TabProps) {
       ),
     [cases, filter],
   );
+  useEffect(() => setSel(new Set()), [filter]); // rows that are no longer on screen must not be changed
   const decide = async (ids: number[], decision: string) => {
     await api.post(`${url}/decision`, { ids, decision });
     setSel(new Set());
@@ -162,7 +163,7 @@ export default function TestCases({ project, reload }: TabProps) {
           </div>
         )}
       </Card>
-      {open && <CaseDetail c={open} url={url} onClose={() => setOpen(null)} onSaved={refresh} />}
+      {open && <CaseDetail key={open.id} c={open} url={url} onClose={() => setOpen(null)} onSaved={refresh} />}
     </>
   );
 }

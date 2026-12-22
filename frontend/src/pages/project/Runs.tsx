@@ -33,7 +33,7 @@ export default function Runs({ project, reload }: TabProps) {
               ))}
             </select>
           </Field>
-          <Field label="Runs of each failing test" hint="Failing tests run again to find flaky ones. 1 to 10.">
+          <Field label="Runs of each failing test" hint="Only the tests that failed run again, to find flaky ones. Passing tests run once. 1 to 10.">
             <input type="number" min={1} max={10} value={f.reruns} onChange={(e) => setF({ ...f, reruns: Math.min(10, Math.max(1, Number(e.target.value) || 1)) })} />
           </Field>
           <div>
@@ -70,12 +70,13 @@ export default function Runs({ project, reload }: TabProps) {
               <button key={r.id} className={r.id === runId ? 'primary small' : 'small'} onClick={() => setCurrent(r.id)}>
                 Run {r.id}: {r.status}
                 {r.summary?.total ? `, ${r.summary.passed}/${r.summary.total} passed` : ''}
+                {r.summary?.not_verified ? `, ${r.summary.not_verified} not verified` : ''}
               </button>
             ))}
           </div>
         </Card>
       )}
-      {runId && <RunDetail key={runId} projectId={project.id} runId={runId} onChange={refresh} />}
+      {runId && <RunDetail key={`${runId}-${runs?.find((r) => r.id === runId)?.status}`} projectId={project.id} runId={runId} onChange={refresh} />}
     </>
   );
 }
@@ -85,7 +86,7 @@ function RunDetail({ projectId, runId, onChange }: { projectId: number; runId: n
   const [filter, setFilter] = useState('problems');
   const [open, setOpen] = useState<number | null>(null);
   const [showLog, setShowLog] = useState(false);
-  const results = useMemo(() => (run?.results || []).filter((r: any) => filter === 'all' || (filter === 'problems' ? !['passed', 'skipped'].includes(r.status) : r.status === filter)), [run, filter]);
+  const results = useMemo(() => (run?.results || []).filter((r: any) => filter === 'all' || (filter === 'problems' ? !['passed', 'skipped', 'not_verified'].includes(r.status) : r.status === filter)), [run, filter]);
   if (!run) return null;
   const s = run.summary || {};
   const triage = async (r: any, triage_status: string) => {
@@ -123,11 +124,15 @@ function RunDetail({ projectId, runId, onChange }: { projectId: number; runId: n
         <div>
           <div className="stat">{(s.failed ?? 0) + (s.flaky ?? 0) + (s.blocked ?? 0) + (s.needs_human ?? 0)}</div>
           <div className="muted small">
-            failed {s.failed ?? 0}, flaky {s.flaky ?? 0}, blocked {s.blocked ?? 0}, skipped {s.skipped ?? 0}
+            failed {s.failed ?? 0}, flaky {s.flaky ?? 0}, blocked {s.blocked ?? 0}, needs a person {s.needs_human ?? 0}, skipped {s.skipped ?? 0}
           </div>
         </div>
         <div>
-          <Badge value={s.every_failure_explained ? 'Every failure explained' : run.status} />
+          <div className="stat">{s.not_verified ?? 0}</div>
+          <div className="muted small">not verified, not counted as passed</div>
+        </div>
+        <div>
+          <Badge value={s.every_failure_explained ? (s.failed || s.flaky || s.blocked ? 'Every failure explained' : 'No failures') : run.status} />
           <div className="chips" style={{ marginTop: 6 }}>
             {Object.entries(s.classes || {}).map(([k, v]) => (
               <span className="chip" key={k}>
@@ -140,6 +145,18 @@ function RunDetail({ projectId, runId, onChange }: { projectId: number; runId: n
       <p className="small muted">
         Command: <code>{run.command}</code>
       </p>
+      {run.status === 'interrupted' && <div className="notice amber">AutoQA Studio closed while this run was going, so it did not finish. Start a new run.</div>}
+      {s.tests_ran === false && <div className="notice amber">No test ran. The suite could not start, so this run says nothing about the app. Open the log to see why.</div>}
+      {s.needs_human > 0 && <div className="notice amber">{s.needs_human} failures could not be explained automatically. Read each message, then set the triage value.</div>}
+      {s.not_verified > 0 && (
+        <div className="notice">
+          {s.not_verified} test cases have no automatic check that can prove their expected result.{' '}
+          <button className="link" onClick={() => setFilter('not_verified')}>
+            See the reason for each one.
+          </button>{' '}
+          Then add the missing detail to the test case or test it by hand.
+        </div>
+      )}
       {s.classes?.['Product defect'] > 0 && (
         <div className="notice amber">
           Product defects were found. They are listed as suspected defects on the <Link to={`/projects/${projectId}/code-review`}>Code review</Link> tab for confirmation.
@@ -150,6 +167,7 @@ function RunDetail({ projectId, runId, onChange }: { projectId: number; runId: n
           <option value="problems">Failures and flaky</option>
           <option value="all">All results</option>
           <option value="passed">Passed</option>
+          <option value="not_verified">Not verified</option>
           <option value="skipped">Skipped</option>
         </select>
         <button className="small" onClick={() => setShowLog(!showLog)}>
@@ -190,7 +208,7 @@ function RunDetail({ projectId, runId, onChange }: { projectId: number; runId: n
                       {r.fixed && <div className="ok">{r.fix_note}</div>}
                     </td>
                     <td>
-                      {r.status !== 'passed' && r.status !== 'skipped' && (
+                      {!['passed', 'skipped', 'not_verified'].includes(r.status) && (
                         <select value={r.triage_status} onChange={(e) => triage(r, e.target.value)} aria-label={`Triage ${r.test_name}`} style={{ width: 130 }}>
                           <option value="open">Open</option>
                           <option value="confirmed">Confirmed</option>

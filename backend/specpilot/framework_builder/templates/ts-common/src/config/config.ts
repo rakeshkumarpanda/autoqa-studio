@@ -90,6 +90,11 @@ export function setting(key: string, fallback = ''): string {
   return value === undefined || value === '' ? fallback : value;
 }
 
+/** Every setting whose name starts with the prefix, for example PM_ for values of a Postman collection. */
+export function settingsStartingWith(prefix: string): Record<string, string> {
+  return Object.fromEntries(Object.entries(merged).filter(([key]) => key.startsWith(prefix)).map(([key, value]) => [key, value ?? '']));
+}
+
 /** Stops the run early with a clear message when a required setting is missing. */
 export function requireSetting(key: keyof FrameworkConfig): string {
   const value = config[key];

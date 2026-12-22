@@ -34,7 +34,7 @@ technique, priority (High | Medium | Low), preconditions, test_data, steps (arra
 
 
 def _numbers(text: str) -> list[float]:
-    return [float(n) for n in re.findall(r"(?<![\w.])(\d+(?:\.\d+)?)(?![\w.])", text)][:6]
+    return [float(n) for n in re.findall(r"(?<![\w.])(\d+(?:\.\d+)?)(?!\w|\.\d)", text)][:6]
 
 
 def _fmt(n: float) -> str:

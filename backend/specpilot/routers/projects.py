@@ -196,8 +196,8 @@ def state(db: Session, p: Project) -> dict:
     runs = db.scalar(select(Run).where(Run.project_id == p.id).order_by(Run.id.desc()))
     open_results = 0
     if runs:
-        open_results = db.scalar(select(func.count()).select_from(Result).where(Result.run_id == runs.id, Result.status.in_(["failed", "flaky"]), Result.triage_status == "open")) or 0
-    suspected = count(SuspectedDefect, SuspectedDefect.status == "suspected")
+        open_results = db.scalar(select(func.count()).select_from(Result).where(Result.run_id == runs.id, Result.status.in_(["failed", "flaky", "needs_human"]), Result.triage_status == "open")) or 0
+    suspected = count(SuspectedDefect, SuspectedDefect.status.in_(["suspected", "reopened"]))
     envs = count(Environment)
     from ..jobs import live
 

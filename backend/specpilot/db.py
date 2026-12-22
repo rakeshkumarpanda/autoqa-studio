@@ -37,7 +37,9 @@ SessionLocal = sessionmaker(bind=engine, expire_on_commit=False, future=True)
 def init_db() -> None:
     from . import models  # noqa: F401  (register tables)
 
-    Base.metadata.create_all(engine)
+    from .upgrade import upgrade
+
+    upgrade(engine, Base.metadata, settings.data_dir / "backups")
 
 
 def get_db() -> Iterator[Session]:

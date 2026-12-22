@@ -137,10 +137,16 @@ def list_repos(project_id: int, db: Session = Depends(get_db)):
 def add_repo(project_id: int, body: RepoIn, db: Session = Depends(get_db)):
     p = project_or_404(db, project_id)
     provider = vcs.detect_provider(body.url)
-    acct_id = body.account_id
-    if acct_id is None:
-        acct = db.scalar(select(VCSAccount).where(VCSAccount.provider == provider))
-        acct_id = acct.id if acct else None
+    acct_id = None
+    if body.account_id is not None:
+        acct = db.get(VCSAccount, body.account_id)
+        if not acct:
+            raise HTTPException(404, "Account not found")
+        if not vcs.account_matches(acct.provider, acct.host, body.url):
+            raise HTTPException(400, f"The {acct.provider} sign-in is not for {vcs.host_of(body.url) or 'this address'}, so its token was not used. Check the address, or add a token for that server in Settings.")
+        acct_id = acct.id
+    else:
+        acct_id = next((a.id for a in db.scalars(select(VCSAccount).order_by(VCSAccount.id.desc())) if vcs.account_matches(a.provider, a.host, body.url)), None)
     for old in db.scalars(select(Repository).where(Repository.project_id == p.id, Repository.role == body.role)):
         db.delete(old)
     r = Repository(project_id=p.id, role=body.role, provider=provider, url=body.url, branch=body.branch, account_id=acct_id, status="new")
@@ -158,7 +164,7 @@ def _index_job(project_id: int, repo_id: int) -> int:
         token = None
         if r.account_id:
             acct = db.get(VCSAccount, r.account_id)
-            token = read_secret(db, acct.token_secret_id) if acct else None
+            token = read_secret(db, acct.token_secret_id) if acct and vcs.account_matches(acct.provider, acct.host, r.url) else None
         dest = settings.data_dir / "repos" / f"project-{project.id}" / r.role
         progress_cb(ctx)(10, "Cloning repository")
         r.status = "cloning"
