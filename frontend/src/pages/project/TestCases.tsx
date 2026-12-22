@@ -162,7 +162,7 @@ export default function TestCases({ project, reload }: TabProps) {
           </div>
         )}
       </Card>
-      {open && <CaseDetail c={open} url={url} onClose={() => setOpen(null)} onSaved={refresh} />}
+      {open && <CaseDetail key={open.id} c={open} url={url} onClose={() => setOpen(null)} onSaved={refresh} />}
     </>
   );
 }

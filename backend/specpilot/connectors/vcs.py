@@ -58,17 +58,53 @@ PROVIDERS = {
 _states: dict[str, dict] = {}
 
 
-def detect_provider(url: str) -> str:
-    host = (urlparse(url).hostname or "").lower()
-    if "github" in host:
-        return "github"
-    if "gitlab" in host:
-        return "gitlab"
-    if "bitbucket" in host:
-        return "bitbucket"
-    if "dev.azure.com" in host or "visualstudio.com" in host:
+PUBLIC_HOSTS = {
+    "github.com": "github",
+    "www.github.com": "github",
+    "gitlab.com": "gitlab",
+    "www.gitlab.com": "gitlab",
+    "bitbucket.org": "bitbucket",
+    "www.bitbucket.org": "bitbucket",
+    "dev.azure.com": "azure",
+    "ssh.dev.azure.com": "azure",
+}
+
+
+def host_of(url: str) -> str:
+    """Host, plus the port when it is not the standard HTTPS one, in lower case. Empty when the URL has no host."""
+    u = urlparse(url if "://" in url else f"https://{url}")
+    host = (u.hostname or "").lower().rstrip(".")
+    try:
+        port = u.port
+    except ValueError:
+        return ""
+    return f"{host}:{port}" if host and port and port != 443 else host
+
+
+def public_provider(host: str) -> str:
+    """The provider that owns this exact public host, or an empty string."""
+    if host.endswith(".visualstudio.com"):
         return "azure"
-    return "gitlab"  # self-managed hosts most often run GitLab
+    return PUBLIC_HOSTS.get(host, "")
+
+
+def detect_provider(url: str) -> str:
+    # Self-managed hosts most often run GitLab. A saved token is still only sent to the host it was added for.
+    return public_provider(host_of(url)) or "gitlab"
+
+
+def account_matches(provider: str, account_host: str, url: str) -> bool:
+    """True when a saved token may be sent to this repository URL. Lookalike and unknown hosts never match."""
+    if not url.lower().startswith("https://"):
+        return False
+    host = host_of(url)
+    if not host:
+        return False
+    owner = public_provider(host)
+    if owner:
+        return owner == provider and (provider != "gitlab" or host_of(account_host or "gitlab.com").removeprefix("www.") == "gitlab.com")
+    # A self-managed server: only the exact host the token was added for. The other providers have no self-managed API here.
+    return provider == "gitlab" and bool(account_host) and host_of(account_host) == host
 
 
 def redirect_uri(provider: str) -> str:

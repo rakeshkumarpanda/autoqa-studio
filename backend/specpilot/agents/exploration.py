@@ -22,6 +22,7 @@ import re
 import string
 import time
 from datetime import date, timedelta
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
@@ -68,7 +69,7 @@ EXTRACT_JS = r"""
       text: ((tag === 'input' && !['submit', 'button', 'reset'].includes(type)) || tag === 'select' || tag === 'textarea' ? '' : (el.innerText || el.value || '')).trim().slice(0, 80),
       href: el.getAttribute('href') || '',
       required: el.required || el.getAttribute('aria-required') === 'true',
-      pattern: el.getAttribute('pattern') || '', min: el.getAttribute('min') || '', max: el.getAttribute('max') || '',
+      pattern: el.getAttribute('pattern') || '', min: el.getAttribute('min') || '', max: el.getAttribute('max') || '', step: el.getAttribute('step') || '',
       minlength: el.getAttribute('minlength') || '', maxlength: el.getAttribute('maxlength') || '',
       autocomplete: el.getAttribute('autocomplete') || '',
       options: tag === 'select' ? Array.from(el.options).slice(0, 30).map(o => o.text.trim()) : [],
@@ -136,6 +137,41 @@ def is_allowed(url: str, envs: list[Environment]) -> tuple[bool, str, Environmen
     return False, f"Host {host} is not on this project's environment allowlist. Add it as a test, QA or staging environment first.", None
 
 
+def _number(text) -> Decimal | None:
+    try:
+        n = Decimal(str(text).strip())
+    except (InvalidOperation, ValueError):
+        return None
+    return n if n.is_finite() else None
+
+
+def number_sample(el: dict) -> str:
+    """A value near the middle of the allowed range that also fits the field's step.
+
+    Browsers treat a number field without a step as whole numbers only, counted from min.
+    """
+    lo, hi = _number(el.get("min") or ""), _number(el.get("max") or "")
+    raw = str(el.get("step") or "").strip().lower()
+    step = _number(raw)
+    if raw == "any":
+        step = Decimal("0.01")
+    elif step is None or step <= 0:
+        step = Decimal(1)
+    base = lo if lo is not None else Decimal(0)
+    if lo is None:
+        lo = min(Decimal(1), hi) if hi is not None else Decimal(1)
+        if hi is not None and hi < 1:
+            lo = hi - 100 * step
+    if hi is None:
+        hi = lo + max(Decimal(99), 100 * step)
+    value = base + ((lo + hi) / 2 - base) // step * step
+    if value < lo:
+        value += step
+    if value > hi:
+        value = lo
+    return f"{value.normalize():f}"
+
+
 def sample_value(el: dict) -> str:
     t, name = el.get("type", ""), f"{el.get('name', '')} {el.get('label', '')} {el.get('id', '')}".lower()
     stamp = time.strftime("%m%d%H%M")
@@ -146,10 +182,7 @@ def sample_value(el: dict) -> str:
     if re.search(r"reference|account no|transaction|utr|digits", name):
         return "100200300"
     if t == "number" or re.search(r"age|amount|qty|quantity|count|number|sum", name):
-        lo = float(el["min"]) if el.get("min", "").replace(".", "", 1).isdigit() else 1
-        hi = float(el["max"]) if el.get("max", "").replace(".", "", 1).isdigit() else max(lo + 100, 100)
-        v = (lo + hi) / 2
-        return str(int(v)) if v.is_integer() else f"{v:.2f}"
+        return number_sample(el)
     if t == "date" or "date" in name or "dob" in name:
         d = date.today() - timedelta(days=365 * 30) if re.search(r"birth|dob", name) else date.today() + timedelta(days=7)
         return d.isoformat()
@@ -592,7 +625,7 @@ class Explorer:
                 loc["unique"] = False
             item = {
                 "name": _element_name(el), "label": el.get("label") or el.get("text", ""), "kind": kind_of(el), "data_type": data_type(el),
-                "required": bool(el.get("required")), "pattern": el.get("pattern", ""), "min": el.get("min", ""), "max": el.get("max", ""),
+                "required": bool(el.get("required")), "pattern": el.get("pattern", ""), "min": el.get("min", ""), "max": el.get("max", ""), "step": el.get("step", ""),
                 "maxlength": el.get("maxlength", ""), "minlength": el.get("minlength", ""), "options": el.get("options", []), "locator": loc,
                 "sensitive": el.get("type") == "password" or el.get("autocomplete") == "one-time-code",
                 "irreversible": kind_of(el) in ("button", "link") and bool(IRREVERSIBLE.search(el.get("text", "") + " " + el.get("label", ""))),

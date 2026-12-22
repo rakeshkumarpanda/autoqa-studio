@@ -540,7 +540,7 @@ def pull_request(project_id: int, body: PRIn, db: Session = Depends(get_db)):
     if not repo:
         raise HTTPException(400, "Connect a QA repo first, or download the tests as a zip")
     acct = db.get(VCSAccount, repo.account_id) if repo.account_id else None
-    token = read_secret(db, acct.token_secret_id) if acct else None
+    token = read_secret(db, acct.token_secret_id) if acct and vcs.account_matches(acct.provider, acct.host, repo.url) else None
     if not token:
         raise HTTPException(400, "Sign in to the QA repo's provider first")
     scripts = list(db.scalars(select(Script).where(Script.project_id == p.id)))

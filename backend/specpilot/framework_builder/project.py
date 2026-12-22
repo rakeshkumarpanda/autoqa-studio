@@ -868,7 +868,7 @@ def adapt(f: GenFile, p: dict) -> GenFile:
         # TestNG runs the packages under tests, so API tests go to tests/api.
         path = path.replace(f"/{pkg_path}/api/", f"/{pkg_path}/tests/api/", 1)
         code = code.replace(f"package {java_pkg(p)}.api;", f"package {java_pkg(p)}.tests.api;", 1)
-    f = GenFile(path, code, f.kind, f.cases)
+    f = GenFile(path, code, f.kind, f.cases, f.unverified)
     for old, new in _RENAMES:
         code = code.replace(old, new)
     path, lang, tool = f.path, p["language"], p["tool"]
@@ -895,7 +895,7 @@ def adapt(f: GenFile, p: dict) -> GenFile:
         if new != code:
             pkg = java_pkg(p)
             code = re.sub(r"^(package [\w.]+;\n)", rf"\1\nimport {pkg}.config.Config;\n", new, count=1, flags=re.M)
-    return GenFile(f.path, code, f.kind, f.cases)
+    return GenFile(f.path, code, f.kind, f.cases, f.unverified)
 
 
 # --------------------------------------------------------------------------- the project framework
