@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { api, P } from '../../api';
 import { Badge, Card, Empty, Gate, JobButton, UploadButton, useData } from '../../components';
 import type { TabProps } from '../Project';
@@ -18,6 +18,14 @@ export default function Requirements({ project, reload }: TabProps) {
     () => (reqs || []).filter((r) => (!filter.kind || r.kind === filter.kind) && (!filter.status || r.status === filter.status) && (!filter.text || `${r.key} ${r.title} ${r.description}`.toLowerCase().includes(filter.text.toLowerCase()))),
     [reqs, filter],
   );
+  useEffect(() => setSel(new Set()), [filter]); // rows that are no longer on screen must not be changed
+  const [compare, setCompare] = useState<number | null>(null);
+  const waiting = (reqs || []).filter((r) => r.proposed?.title);
+  const choose = async (r: any, use: 'new' | 'mine') => {
+    await api.post(`${url}/${r.id}/proposed`, { use });
+    setCompare(null);
+    refresh();
+  };
   const bulk = async (status: string) => {
     await api.post(`${url}/status`, { ids: [...sel], status });
     setSel(new Set());
@@ -84,6 +92,11 @@ export default function Requirements({ project, reload }: TabProps) {
           </>
         }
       >
+        {waiting.length > 0 && (
+          <div className="notice amber">
+            The source now words {waiting.length} approved or edited requirements differently. Your wording stays in use until you choose. Open New wording on the row to compare.
+          </div>
+        )}
         {reqs && reqs.length === 0 && <Empty>No requirements yet. Generate them from documents, derive them from code, or explore the app first (Exploration tab) and click From app exploration.</Empty>}
         {shown.length > 0 && (
           <div className="table-wrap">
@@ -91,7 +104,7 @@ export default function Requirements({ project, reload }: TabProps) {
               <thead>
                 <tr>
                   <th>
-                    <input type="checkbox" aria-label="Select all" checked={sel.size === shown.length} onChange={(e) => setSel(e.target.checked ? new Set(shown.map((r) => r.id)) : new Set())} />
+                    <input type="checkbox" aria-label="Select all" checked={shown.length > 0 && sel.size === shown.length} onChange={(e) => setSel(e.target.checked ? new Set(shown.map((r) => r.id)) : new Set())} />
                   </th>
                   <th>ID</th>
                   <th>Kind</th>
@@ -116,6 +129,29 @@ export default function Requirements({ project, reload }: TabProps) {
                     <td>
                       {r.derived && <span className="badge amber">DERIVED</span>} {r.title}
                       {r.details?.table && <div className="small muted">Table with {r.details.table.length - 1} rows</div>}
+                      {r.proposed?.title && (
+                        <div>
+                          <Badge value="new_wording_waiting" />{' '}
+                          <button className="link" onClick={() => setCompare(compare === r.id ? null : r.id)}>
+                            New wording
+                          </button>
+                          {compare === r.id && (
+                            <div className="notice small">
+                              <strong>Now:</strong> {r.title}. {r.description}
+                              <br />
+                              <strong>New:</strong> {r.proposed.title}. {r.proposed.description}
+                              <div className="row" style={{ marginTop: 6 }}>
+                                <button className="small" onClick={() => choose(r, 'new')}>
+                                  Use the new wording
+                                </button>
+                                <button className="small" onClick={() => choose(r, 'mine')}>
+                                  Keep mine
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
                       {r.derived && <div className="small muted">Confidence {Math.round((r.confidence || 0) * 100)}%</div>}
                     </td>
                     <td className="small muted">{r.source_ref}</td>

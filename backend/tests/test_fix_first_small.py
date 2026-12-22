@@ -61,3 +61,12 @@ def test_a_token_only_goes_to_its_own_host(provider, host, url, ok):
 def test_lookalike_hosts_are_not_a_known_provider():
     assert detect_provider("https://github.com/a/b") == "github"
     assert detect_provider("https://github.com.evil.test/a/b") == "gitlab"
+
+
+def test_a_file_that_is_not_excel_gets_a_plain_message():
+    import pytest
+
+    from specpilot.exports.excel import read_review
+
+    with pytest.raises(ValueError, match="could not be read as an Excel workbook"):
+        read_review(b"not a workbook", ["key"])

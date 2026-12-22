@@ -144,6 +144,7 @@ const SECTIONS: Section[] = [
       'Each file passes a syntax check and the whole suite gets a dry run.',
       'Review the files, then click "Approve all drafts", or open a pull request to the QA repo with a Branch name and Pull request title.',
       'Click "Download as zip" to get the full project.',
+      'If you edit a file, generating again keeps your version. The newer version waits under "Files you edited", where you can view the differences and choose.',
     ],
   },
   {
@@ -152,7 +153,9 @@ const SECTIONS: Section[] = [
     where: 'Project > Runs (G5) tab',
     steps: [
       'In "Start a run", choose the Environment and "Runs of each failing test", then click "Run tests".',
-      'Failing tests are retried, and every failure is classed as a product defect, a test issue or an environment issue with a reason.',
+      'Only the failing tests are retried. Every failure is classed as a product defect, a test issue or an environment issue with a reason, or marked for a person to look at.',
+      'A test case whose expected result cannot be proved automatically is listed as Not verified with the reason. It is never counted as passed.',
+      'Made up emails and user names are new on every run. Write {{unique}} in the test data of a case when your own value must be new each time.',
       'Open a failed test to see the error, screenshot and suggested fix.',
       'Download results with the Excel or HTML report buttons.',
     ],

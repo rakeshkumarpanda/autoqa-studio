@@ -11,6 +11,7 @@ export default function Scripts({ project, reload }: TabProps) {
   const [prResult, setPrResult] = useState<{ url: string; branch: string } | null>(null);
   const [err, setErr] = useState('');
   const [dry, setDry] = useState<any>(null);
+  const [diff, setDiff] = useState<{ id: number; text: string } | null>(null);
   const refresh = () => {
     reloadScripts();
     reload();
@@ -21,6 +22,29 @@ export default function Scripts({ project, reload }: TabProps) {
     return g;
   }, [scripts]);
   const failing = (scripts || []).filter((s) => s.quality?.syntax && !s.quality.syntax.ok);
+  const waiting = (scripts || []).filter((s) => s.quality?.pending_code != null);
+  const gone = (scripts || []).filter((s) => s.quality?.no_longer_generated);
+  const notVerified = (scripts || []).reduce((n, s) => n + Object.keys(s.quality?.not_verified || {}).length, 0);
+  const compare = async (s: any) => {
+    if (diff?.id === s.id) return setDiff(null);
+    setErr('');
+    try {
+      setDiff({ id: s.id, text: (await api.get(`${url}/${s.id}/diff`)).diff });
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
+  const choose = async (s: any, use: 'new' | 'mine') => {
+    setErr('');
+    try {
+      await api.post(`${url}/${s.id}/version`, { use });
+      setDiff(null);
+      setOpen(null);
+      refresh();
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
   const g4 = project.state!.G4;
   const openPr = async () => {
     setErr('');
@@ -67,8 +91,42 @@ export default function Scripts({ project, reload }: TabProps) {
             Dry run {dry.ran ? (dry.ok ? 'passed' : 'failed') : 'skipped'}: <code>{dry.command}</code>
           </div>
         )}
+        {notVerified > 0 && (
+          <div className="notice">
+            {notVerified} test cases are marked Not verified, because no automatic check can prove their expected result. They are skipped with the reason and never counted as passed.
+          </div>
+        )}
         {failing.length > 0 && <div className="notice amber">{failing.length} files failed the syntax check. Open them below to see why.</div>}
       </Card>
+      {(waiting.length > 0 || gone.length > 0) && (
+        <Card title="Files you edited">
+          {waiting.length > 0 && <p className="muted small">You edited these files, so your version stays in use. A newer generated version is waiting. Look at the differences, then choose one.</p>}
+          {waiting.map((s) => (
+            <div key={s.id} style={{ marginBottom: 10 }}>
+              <div className="row">
+                <code>{s.path}</code>
+                <span className="spacer" />
+                <button className="small" onClick={() => compare(s)}>
+                  {diff?.id === s.id ? 'Hide differences' : 'View differences'}
+                </button>
+                <button className="small" onClick={() => choose(s, 'new')}>
+                  Use the new version
+                </button>
+                <button className="small" onClick={() => choose(s, 'mine')}>
+                  Keep mine
+                </button>
+              </div>
+              {diff?.id === s.id && <pre>{diff!.text}</pre>}
+            </div>
+          ))}
+          {gone.length > 0 && (
+            <p className="muted small">
+              Kept because you edited them, although the generator no longer makes them: {gone.map((s) => s.path).join(', ')}
+            </p>
+          )}
+          <ErrorText text={err} />
+        </Card>
+      )}
       <Card title="Pull request to the QA repo">
         <div className="row">
           <input style={{ flex: 2, minWidth: 260 }} value={pr.title} onChange={(e) => setPr({ ...pr, title: e.target.value })} aria-label="Pull request title" />
@@ -105,10 +163,13 @@ export default function Scripts({ project, reload }: TabProps) {
                         {s.path}
                       </button>
                     </td>
-                    <td className="small">{(s.test_case_keys || []).length || ''}</td>
+                    <td className="small">
+                      {(s.test_case_keys || []).length || ''}
+                      {Object.keys(s.quality?.not_verified || {}).length > 0 && <span className="muted">, {Object.keys(s.quality.not_verified).length} not verified</span>}
+                    </td>
                     <td>{s.quality?.syntax ? <Badge value={s.quality.syntax.ok ? 'ok' : 'failed'} /> : ''}</td>
                     <td>
-                      <Badge value={s.status} />
+                      <Badge value={s.status} /> {s.quality?.pending_code != null ? <Badge value="new_version_waiting" /> : s.quality?.edited && <Badge value="edited" />}
                     </td>
                   </tr>
                 ))}
@@ -118,6 +179,11 @@ export default function Scripts({ project, reload }: TabProps) {
           {open && files.some((s) => s.id === open.id) && (
             <>
               {open.quality?.syntax && !open.quality.syntax.ok && <div className="error">{open.quality.syntax.message}</div>}
+              {Object.entries(open.quality?.not_verified || {}).map(([k, why]) => (
+                <div className="small muted" key={k}>
+                  {k} is not verified: {String(why)}
+                </div>
+              ))}
               <pre>{open.code}</pre>
             </>
           )}

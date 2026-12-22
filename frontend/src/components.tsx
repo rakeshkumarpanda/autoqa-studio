@@ -154,9 +154,9 @@ export function JobStatus({ job }: { job: Job }) {
 export function Badge({ value }: { value: string | boolean }) {
   const v = String(value);
   const tone =
-    /^(passed|approved|approve|done|confirmed|ok|true|indexed|resolved|in_pr)$/i.test(v) ? 'green'
-      : /^(failed|rejected|reject|error|critical|high|product_defect|false)$/i.test(v) ? 'red'
-        : /^(flaky|modify|suspected|medium|waiting|quarantined|draft|blocked|pending)$/i.test(v) ? 'amber'
+    /^(passed|approved|approve|done|confirmed|ok|true|indexed|resolved|in_pr|fixed)$/i.test(v) ? 'green'
+      : /^(failed|rejected|reject|error|critical|high|product_defect|reopened|false)$/i.test(v) ? 'red'
+        : /^(flaky|modify|suspected|medium|waiting|quarantined|draft|blocked|pending|not_verified|needs_human|interrupted|edited|new_version_waiting|new_wording_waiting)$/i.test(v) ? 'amber'
           : 'grey';
   return <span className={`badge ${tone}`}>{v.replace(/_/g, ' ')}</span>;
 }
