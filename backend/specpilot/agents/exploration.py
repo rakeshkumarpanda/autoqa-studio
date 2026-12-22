@@ -190,6 +190,8 @@ def sample_value(el: dict) -> str:
         return "https://example.test"
     if re.search(r"zip|postal|pin ?code", name):
         return "12345"
+    if re.search(r"user ?_?name|user ?_?id|login ?_?(name|id)|nick ?_?name", name):
+        return "testuser"
     if re.search(r"first", name):
         return "Test"
     if re.search(r"last|surname", name):

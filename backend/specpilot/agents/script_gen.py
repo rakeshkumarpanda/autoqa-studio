@@ -384,6 +384,7 @@ def generate(db: Session, project: Project, ai: AILayer, progress=lambda p, m=""
             coll = load_collection(Path(coll_doc.path))
             env = load_environment(Path(env_doc.path)) if env_doc else None
             files.extend(api_tests(coll, env, profile))
+            ai.warnings.extend(coll["notes"])
     if std:
         # Framework and project-layer files are ready as built. Generated pages and tests read values through the settings.
         files = [adapt(f, profile) if f.kind in ("page", "web", "api") else f for f in files]

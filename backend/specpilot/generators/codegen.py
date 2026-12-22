@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import wraps
 from string import Template
 
 from .naming import camel, comment_safe, java_str, js_str, pascal, py_str, snake, unique
@@ -259,6 +260,58 @@ def _submit(fields: list[dict]) -> dict | None:
 
 def env_name(e: dict) -> str:
     return "SP_" + snake(e.get("name") or e.get("label") or "secret").upper()
+
+
+# --------------------------------------------------------------------------- fresh data
+
+#: Stands for a value that is new on every run. It also works in the test data of a test case.
+UNIQUE = "{{unique}}"
+_SAMPLE_EMAIL = re.compile(r"specpilot\.\d+@example\.test")
+_ONE_OF_A_KIND = re.compile(r"(?i)\b(user ?name|user ?id|login ?(name|id)|nick ?name|(project|team|company|organi[sz]ation|group|product|item|category|campaign|workspace|board|list|task|event|policy|record|file) ?name|title)\b")
+
+
+def _fresh_sample(f: dict, value: str) -> str:
+    """A made up user name or record name often has to be unique, so a second run would be refused with a fixed one."""
+    words = f"{f.get('label') or ''} {(f.get('name') or '')}".replace("_", " ")
+    limit = str(f.get("maxlength") or "")
+    if (not value or value != str(f.get("sample") or "") or f.get("kind") == "select" or f.get("data_type") not in ("text", "", None) or f.get("pattern")
+            or (limit.isdigit() and int(limit) < len(value) + 16) or not _ONE_OF_A_KIND.search(words)):
+        return value
+    return re.sub(r"\s+", "", value).lower() + UNIQUE if re.search(r"(?i)user|login|nick", words) else f"{value} {UNIQUE}"
+
+
+def fresh_values(make):
+    """Turn every made up email, and every ``{{unique}}`` marker, into a value that is new on each run."""
+    @wraps(make)
+    def wrapped(*args, **kw):
+        f, profile = make(*args, **kw), kw.get("profile") or args[-1]
+        lang, std = profile.get("language"), standard(profile)
+        call = {"java": "RandomUtils.uniqueSuffix()" if std else "java.util.UUID.randomUUID().toString().substring(0, 8)",
+                "python": "unique_suffix()" if std else "uuid.uuid4().hex[:8]"}.get(lang, "uniqueSuffix()" if std else "Math.random().toString(36).slice(2, 10)")
+        literal = re.compile(r"""(['"])((?:\\.|(?!\1).)*?)\{\{unique\}\}((?:\\.|(?!\1).)*)\1""")
+        out, used = [], False
+        for line in f.code.split("\n"):
+            if not line.lstrip().startswith(("//", "#", "*", "/*")):
+                line = _SAMPLE_EMAIL.sub(f"specpilot.{UNIQUE}@example.test", line)
+                while (m := literal.search(line)):
+                    q, before, after = m.groups()
+                    parts = ([f"{q}{before}{q}"] if before else []) + [call] + ([f"{q}{after}{q}"] if after else [])
+                    line, used = line[: m.start()] + " + ".join(parts) + line[m.end():], True
+            out.append(line)
+        if not used:
+            return f
+        code = "\n".join(out)
+        if lang == "java" and std:
+            code = re.sub(r"^(package [\w.]+;\n)", rf"\1\nimport {java_pkg(profile)}.utils.RandomUtils;", code, count=1, flags=re.M)
+        elif lang == "python":
+            line = "from framework.utils.random_utils import unique_suffix" if std else "import uuid"
+            code = re.sub(r"^(?=(?:import|from) (?!__future__))", line + "\n", code, count=1, flags=re.M)
+        elif std:
+            module = _rel_import(f.path.rsplit("/", 1)[0], "src/utils/random-utils")
+            es = lang == "typescript" or profile.get("tool") == "cypress"
+            code = (f"import {{ uniqueSuffix }} from '{module}';\n" if es else f"const {{ uniqueSuffix }} = require('{module}');\n") + code
+        return replace(f, code=code)
+    return wrapped
 
 
 # --------------------------------------------------------------------------- page objects
@@ -871,6 +924,8 @@ def plan_case(case: dict, fields: list[dict], allow_irreversible: bool = False, 
             plan["error"] = None
     if tt == "Boundary and edge" and plan["target"] is None and not any(_has_data(f, data) for f in form):
         unverified = "the case does not name the field this limit belongs to."
+    if plan["submit"] is not None:
+        plan["fills"] = [(f, v if env or _has_data(f, data) else _fresh_sample(f, v), env) for f, v, env in plan["fills"]]
     unverified = unverified or ("" if plan.get("skip") else _why_not_verified(case, plan))
     if unverified:
         plan["unverified"] = unverified
@@ -887,6 +942,7 @@ NO_ALERT_JAVA = ("        assertTrue(org.openqa.selenium.support.ui.ExpectedCond
                  "\"Script from user input ran in the page\");")
 
 
+@fresh_values
 def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> GenFile:
     """One test file per feature. ``page`` is {name, url, elements}."""
     fields = _fields(page.get("elements", []))
@@ -1255,6 +1311,7 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
 # --------------------------------------------------------------------------- full journey
 
 
+@fresh_values
 def journey_test_file(feature: str, cases: list[dict], journey: dict, profile: dict) -> GenFile:
     """One end-to-end test that replays the journey recorded by exploration (Full journey mode).
 

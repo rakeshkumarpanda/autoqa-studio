@@ -26,7 +26,7 @@ from ..ai.layer import AILayer
 from ..audit import record
 from ..config import settings
 from ..generators.codegen import NOT_VERIFIED
-from ..ingestion.postman import load_environment
+from ..ingestion.postman import load_collection, load_environment
 from ..models import Document, Environment, PageObject, Project, Result, Run, Script, TestAccountRef, TestCase, now
 from ..security import mask, mask_known, read_secret
 from .exploration import is_allowed
@@ -159,14 +159,21 @@ def _env_for_run(db: Session, project: Project, env: Environment | None, run: Ru
         e["SPECPILOT_URL"] = settings.public_url
         e["SPECPILOT_RUN_TOKEN"] = token
     env_doc = db.scalar(select(Document).where(Document.project_id == project.id, Document.role == "postman_env"))
-    if env_doc:
+    coll_doc = db.scalar(select(Document).where(Document.project_id == project.id, Document.role == "postman"))
+    if env_doc or coll_doc:
         from ..generators.api import env_var
 
-        pm = load_environment(Path(env_doc.path))
-        for k, v in pm["values"].items():
-            e[env_var(k)] = str(v)
-            if k in pm["secrets"] and v:
-                secrets.append(str(v))
+        # Values written into the collection first, then the Postman environment, which wins.
+        for doc, load in ((coll_doc, load_collection), (env_doc, load_environment)):
+            if not doc:
+                continue
+            pm = load(Path(doc.path))
+            for k, v in (pm.get("values") or pm.get("variables") or {}).items():
+                if v in ("", None):
+                    continue
+                e[env_var(k)] = str(v)
+                if k in pm["secrets"]:
+                    secrets.append(str(v))
     e["CI"] = "1"
     e["HEADLESS"] = "1"
     # Standard frameworks read TEST_USERNAME and TEST_PASSWORD. The app repeats the run itself to find flaky tests.
