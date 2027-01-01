@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import runtime, wizard
-from ..agents import code_review, execution, exploration, requirements, script_gen, test_design
+from ..agents import automation, code_review, execution, exploration, requirements, scan, script_gen, test_design
 from ..audit import record
 from ..connectors import vcs
 from ..db import get_db
@@ -108,6 +108,7 @@ def gen_requirements(project_id: int, source: str = "documents", body: StartIn |
     def work(db, project, ai, ctx):
         fn = {"documents": requirements.run_from_documents, "code": requirements.run_from_code, "exploration": requirements.run_from_exploration}[source]
         res = fn(db, project, ai, progress_cb(ctx))
+        scan.remember_source(project, source)
         record(db, "requirements_generated", project.id, actor="agent", source=source, count=res["count"])
         return res
 
@@ -240,6 +241,7 @@ def update_case(project_id: int, case_id: int, body: CaseUpdate, db: Session = D
         c.status = "Approved" if body.decision in ("Approve", "Modify") else "Rejected"
     record(db, "test_case_updated", project_id, key=c.key, decision=c.decision)
     db.commit()
+    scan.start_if_ready(db, project_or_404(db, project_id))
     return to_dict(c)
 
 
@@ -252,7 +254,7 @@ def bulk_cases(project_id: int, body: BulkDecision, db: Session = Depends(get_db
         n += 1
     record(db, "G2_decision", project_id, decision=body.decision, count=n)
     db.commit()
-    return {"updated": n}
+    return {"updated": n, "scan_job_id": scan.start_if_ready(db, project_or_404(db, project_id))}
 
 
 @router.get("/projects/{project_id}/testcases/export.xlsx")
@@ -301,7 +303,7 @@ async def import_cases(project_id: int, file: UploadFile = File(...), db: Sessio
     db.add(ReviewImport(project_id=project_id, gate="G2", filename=file.filename or "", summary=stats))
     record(db, "G2_review_imported", project_id, **stats)
     db.commit()
-    return stats
+    return {**stats, "scan_job_id": scan.start_if_ready(db, p)}
 
 
 @router.get("/projects/{project_id}/coverage")
@@ -498,6 +500,9 @@ class PRIn(BaseModel):
 def gen_scripts(project_id: int, body: StartIn | None = None, db: Session = Depends(get_db)):
     p = project_or_404(db, project_id)
 
+    if script_gen.own_folder(p):
+        raise HTTPException(409, "This project has its own automation repository. Use Start automation on the Automation tab: it creates the branch before it writes scripts.")
+
     def work(db, project, ai, ctx):
         from ..jobs import snapshot_dir
 
@@ -635,6 +640,10 @@ class TriageIn(BaseModel):
 @router.post("/projects/{project_id}/runs")
 def start_run(project_id: int, body: RunIn, db: Session = Depends(get_db)):
     p = project_or_404(db, project_id)
+    try:
+        automation.check_open(p)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
     run = Run(project_id=p.id, environment_id=body.environment_id, reruns=body.reruns, status="queued")
     db.add(run)
     db.commit()
@@ -642,15 +651,7 @@ def start_run(project_id: int, body: RunIn, db: Session = Depends(get_db)):
 
     def work(db, project, ai, ctx):
         def undo_run() -> None:
-            # Cancel removes the half-finished run, so the Runs list is as it was before.
-            from ..db import session_scope
-
-            with session_scope() as s:
-                for res in s.scalars(select(Result).where(Result.run_id == run_id)):
-                    s.delete(res)
-                old = s.get(Run, run_id)
-                if old:
-                    s.delete(old)
+            execution.remove_run(run_id)  # so the Runs list is as it was before
 
         ctx.on_cancel(undo_run)
         r = db.get(Run, run_id)
@@ -797,6 +798,19 @@ def report_pdf(project_id: int, run_id: int | None = None, db: Session = Depends
     return Response(pdf, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="AutoQAStudio_report_{p.id}.pdf"'})
 
 
+@router.get("/projects/{project_id}/runs/{run_id}/report", response_class=HTMLResponse)
+def execution_report(project_id: int, run_id: int, download: bool = False, db: Session = Depends(get_db)):
+    """Every test case with its steps, logs and last page, as one file that can be shared."""
+    from ..exports import run_report
+
+    p = project_or_404(db, project_id)
+    run = db.get(Run, run_id)
+    if not run or run.project_id != p.id:
+        raise HTTPException(404, "Run not found")
+    headers = {"Content-Disposition": f'attachment; filename="AutoQAStudio_run_{run.id}.html"'} if download else {}
+    return HTMLResponse(run_report.build(db, p, run), headers=headers)
+
+
 @router.get("/projects/{project_id}/reports/summary")
 def report_summary(project_id: int, db: Session = Depends(get_db)):
     p = project_or_404(db, project_id)
@@ -820,8 +834,9 @@ def autogen(project_id: int, body: AutoGenIn, db: Session = Depends(get_db)):
     """Pick the best source and generate requirements, then test cases.
 
     1. Requirement documents, if any are uploaded.
-    2. Otherwise the dev repo implementation (requirements labelled DERIVED).
-    3. Otherwise explore the running app with the stored test account (DERIVED).
+    2. Otherwise the running app, explored with the stored test account (requirements labelled DERIVED).
+    3. Otherwise the dev repo implementation (DERIVED).
+    With documents or the app, a dev repo is scanned against the approved test cases afterwards.
     Requirements stay drafts for review at G1 unless auto_approve is set.
     """
     from ..models import Document, PageObject, Repository, Requirement
@@ -829,13 +844,12 @@ def autogen(project_id: int, body: AutoGenIn, db: Session = Depends(get_db)):
     p = project_or_404(db, project_id)
     docs = db.scalar(select(Document.id).where(Document.project_id == p.id, Document.role.in_(["requirements", "rate_table"])))
     dev = db.scalar(select(Repository).where(Repository.project_id == p.id, Repository.role == "dev"))
-    source = "documents" if docs else ("code" if dev else "exploration")
-    url = ""
+    envs = list(db.scalars(select(Environment).where(Environment.project_id == p.id)))
+    url = body.url or p.app_url or (envs[0].base_url if envs else "")
+    source = "documents" if docs else "exploration" if url or not dev else "code"
     if source == "code" and dev.status != "indexed":
         raise HTTPException(400, f"The dev repo is {dev.status or 'not indexed'} yet. Wait for indexing to finish, then try again.")
     if source == "exploration":
-        envs = list(db.scalars(select(Environment).where(Environment.project_id == p.id)))
-        url = body.url or p.app_url or (envs[0].base_url if envs else "")
         if not url:
             raise HTTPException(400, "No documents, no dev repo and no app URL. Add one of them first.")
         ok, why, _ = exploration.is_allowed(url, envs)
@@ -863,6 +877,7 @@ def autogen(project_id: int, body: AutoGenIn, db: Session = Depends(get_db)):
         out["requirements"] = res["count"]
         if res.get("panel", {}).get("used"):
             out["requirements_panel"] = {k: res["panel"].get(k) for k in ("floor", "proposed", "kept", "dropped")}
+        scan.remember_source(project, source)
         record(db, "requirements_generated", project.id, actor="agent", source=source, count=res["count"])
         if not body.auto_approve:
             out["stage"] = "review_requirements"

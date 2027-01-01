@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api, P } from '../../api';
 import { Badge, Card, Empty, ErrorText, Gate, JobButton, useData } from '../../components';
 import type { TabProps } from '../Project';
@@ -46,6 +47,7 @@ export default function Scripts({ project, reload }: TabProps) {
     }
   };
   const g4 = project.state!.G4;
+  const own = !!project.state!.automation?.mode;
   const openPr = async () => {
     setErr('');
     try {
@@ -65,7 +67,7 @@ export default function Scripts({ project, reload }: TabProps) {
         title="Generate scripts"
         actions={
           <>
-            <JobButton
+            {!own && <JobButton
               label="Generate scripts"
               resume={{ projectId: project.id, kind: "script_generation" }}
               disabled={!project.state!.G2.passed || !project.state!.G3.passed}
@@ -75,7 +77,7 @@ export default function Scripts({ project, reload }: TabProps) {
                 setDry(j.result?.dry_run || null);
                 refresh();
               }}
-            />
+            />}
             <a href={`${url}/download`}>
               <button disabled={!scripts?.length}>Download as zip</button>
             </a>
@@ -86,6 +88,11 @@ export default function Scripts({ project, reload }: TabProps) {
         }
       >
         <p className="muted small">Each file passes a syntax check, then the whole suite gets a dry run (collect or compile) before review. Only approved test cases become scripts. API tests come from the Postman collection with secrets read from environment variables.</p>
+        {own && (
+          <div className="notice">
+            This project has its own automation repository. Scripts are written, run and pushed on the <Link to={`/projects/${project.id}/automation`}>Automation</Link> tab.
+          </div>
+        )}
         {dry && (
           <div className={`notice ${dry.ok ? '' : 'amber'}`}>
             Dry run {dry.ran ? (dry.ok ? 'passed' : 'failed') : 'skipped'}: <code>{dry.command}</code>
@@ -127,7 +134,7 @@ export default function Scripts({ project, reload }: TabProps) {
           <ErrorText text={err} />
         </Card>
       )}
-      <Card title="Pull request to the QA repo">
+      {!own && <Card title="Pull request to the QA repo">
         <div className="row">
           <input style={{ flex: 2, minWidth: 260 }} value={pr.title} onChange={(e) => setPr({ ...pr, title: e.target.value })} aria-label="Pull request title" />
           <input style={{ width: 220 }} placeholder="Branch (optional)" value={pr.branch} onChange={(e) => setPr({ ...pr, branch: e.target.value })} aria-label="Branch name" />
@@ -141,7 +148,7 @@ export default function Scripts({ project, reload }: TabProps) {
             Pull request opened on branch {prResult.branch}: <a href={prResult.url} target="_blank" rel="noreferrer">{prResult.url}</a>
           </p>
         )}
-      </Card>
+      </Card>}
       {scripts && scripts.length === 0 && <Empty>No scripts yet.</Empty>}
       {Object.entries(groups).map(([kind, files]) => (
         <Card key={kind} title={`${kind} files (${files.length})`}>

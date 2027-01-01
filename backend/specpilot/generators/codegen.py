@@ -27,6 +27,9 @@ ERROR_SELECTOR_VISIBLE = ", ".join(f"{part.strip()}:visible" for part in ERROR_S
 ACCEPT_SELECTOR = ("[role=alert]:not([class*=success i]):not([class*=info i]), .error, .invalid-feedback, .field-error, [aria-invalid=true], "
                    "input:user-invalid, select:user-invalid, textarea:user-invalid")
 ACCEPT_SELECTOR_VISIBLE = ", ".join(f"{part.strip()}:visible" for part in ACCEPT_SELECTOR.split(","))
+# Many apps show "Contact saved" in the same alert box as their errors. A message that only reports success is no error.
+SUCCESS_TEXT = (r"^(?![\s\S]*\b(not|error|fail(ed|ure)?|invalid|required|must|cannot|unable|wrong|missing)\b)(?![\s\S]*n['\u2019]t\b)"
+                r"[\s\S]*\b(success(ful|fully)?|saved|added|updated|created|submitted|sent|thanks|thank you|welcome|confirmed|completed|deleted|removed|signed in|logged in)\b")
 SQL_ERROR = "SQL|syntax error|stack trace|Traceback|Internal Server Error"
 NOT_VERIFIED = "Not verified: "
 
@@ -154,6 +157,8 @@ def page_class(name: str, profile: dict) -> str:
     cls = base if base.endswith(suffix) else base + suffix
     if standard(profile) and cls in STANDARD_CLASSES:
         # The standard framework already has a class with this name. Keep both: the generated one gets an App prefix.
+        cls = "App" + cls
+    while cls in (profile.get("taken_classes") or ()):  # a class of the existing repository has this name
         cls = "App" + cls
     return cls
 
@@ -565,7 +570,7 @@ ${actions}
     decls = "\n".join(f"  static readonly {f['ident']} = {locator_expr(f, profile)};" if ts else f"  static {f['ident']} = {locator_expr(f, profile)};" for f in fields)
     actions = []
     for f in fields:
-        if _fillable(f) and f.get("kind") == "select" and standard(profile):
+        if _fillable(f) and f.get("kind") == "select" and (standard(profile) or "taken_classes" in profile):
             actions.append(f"  async fill{pascal(f['ident'])}(value{': string' if ts else ''}) {{\n    await this.choose({cls}.{f['ident']}, value);\n  }}")
         elif _fillable(f):
             actions.append(f"  async fill{pascal(f['ident'])}(value{': string' if ts else ''}) {{\n    await this.type({cls}.{f['ident']}, value);\n  }}")
@@ -1008,7 +1013,7 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
             if err is True:
                 body.append(f"    await expect(page.locator({js_str(REJECT_SELECTOR_VISIBLE)}).first()).toBeVisible();")
             elif err is False:
-                body.append(f"    await expect(page.locator({js_str(ACCEPT_SELECTOR_VISIBLE)})).toHaveCount(0);")
+                body.append(f"    await expect(page.locator({js_str(ACCEPT_SELECTOR_VISIBLE)}).filter({{ hasNotText: /{SUCCESS_TEXT}/i }})).toHaveCount(0);")
             for f in plan["present"]:
                 body.append(f"    await expect(p.{f['ident']}).toBeVisible();")
             if plan["signed_out"]:
@@ -1053,7 +1058,7 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
             if err is True:
                 body.append(f"    expect(page.locator({py_str(REJECT_SELECTOR_VISIBLE)}).first).to_be_visible()")
             elif err is False:
-                body.append(f"    expect(page.locator({py_str(ACCEPT_SELECTOR_VISIBLE)})).to_have_count(0)")
+                body.append(f"    expect(page.locator({py_str(ACCEPT_SELECTOR_VISIBLE)}).filter(has_not_text=re.compile(r\"{SUCCESS_TEXT}\", re.I))).to_have_count(0)")
             for f in plan["present"]:
                 body.append(f"    expect(p.{f['snake']}).to_be_visible()")
             if plan["signed_out"]:
@@ -1122,12 +1127,12 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
                 if err is True:
                     body.append(f"        assertThat(page.locator({java_str(REJECT_SELECTOR_VISIBLE)}).first()).isVisible();")
                 elif err is False:
-                    body.append(f"        assertThat(page.locator({java_str(ACCEPT_SELECTOR_VISIBLE)})).hasCount(0);")
+                    body.append(f"        assertThat(page.locator({java_str(ACCEPT_SELECTOR_VISIBLE)}).filter(new com.microsoft.playwright.Locator.FilterOptions().setHasNotText(java.util.regex.Pattern.compile({java_str(SUCCESS_TEXT)}, java.util.regex.Pattern.CASE_INSENSITIVE)))).hasCount(0);")
             else:
                 if err is True:
                     body.append(f"        assertTrue(p.isVisible(By.cssSelector({java_str(REJECT_SELECTOR)})), \"Validation error should be shown\");")
                 elif err is False:
-                    body.append(f"        assertTrue(driver.findElements(By.cssSelector({java_str(ACCEPT_SELECTOR)})).stream().noneMatch(e -> e.isDisplayed()), \"No validation error expected\");")
+                    body.append(f"        assertTrue(driver.findElements(By.cssSelector({java_str(ACCEPT_SELECTOR)})).stream().noneMatch(e -> e.isDisplayed() && !java.util.regex.Pattern.compile({java_str(SUCCESS_TEXT)}, java.util.regex.Pattern.CASE_INSENSITIVE).matcher(e.getText()).find()), \"No validation error expected\");")
             if plan["title"] and tool == "playwright":
                 body.append(f"        assertThat(page).hasTitle(java.util.regex.Pattern.compile(java.util.regex.Pattern.quote({java_str(plan['title'])})));")
             elif plan["title"]:
@@ -1190,7 +1195,7 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
             if err is True:
                 body.append(f"    cy.get({js_str(REJECT_SELECTOR)}).filter(':visible').should('have.length.greaterThan', 0);")
             elif err is False:
-                body.append(f"    cy.get('body').should(($body) => {{\n      expect($body.find({js_str(ACCEPT_SELECTOR)}).filter(':visible').length, 'validation errors shown').to.equal(0);\n    }});")
+                body.append(f"    cy.get('body').should(($body) => {{\n      expect($body.find({js_str(ACCEPT_SELECTOR)}).filter(':visible').filter((_, e) => !/{SUCCESS_TEXT}/i.test(e.textContent || '')).length, 'validation errors shown').to.equal(0);\n    }});")
             if plan["title"]:
                 body.append(f"    cy.title().should('include', {js_str(plan['title'])});")
             for t in plan["texts"]:
@@ -1236,7 +1241,7 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
             if err is True:
                 body.append(f"    assert p.is_visible((By.CSS_SELECTOR, {py_str(REJECT_SELECTOR)})), 'Validation error should be shown'")
             elif err is False:
-                body.append(f"    assert not [e for e in driver.find_elements(By.CSS_SELECTOR, {py_str(ACCEPT_SELECTOR)}) if e.is_displayed()], 'No validation error expected'")
+                body.append(f"    assert not [e for e in driver.find_elements(By.CSS_SELECTOR, {py_str(ACCEPT_SELECTOR)}) if e.is_displayed() and not re.search(r\"{SUCCESS_TEXT}\", e.text, re.I)], 'No validation error expected'")
             if plan["title"]:
                 body.append(f"    WebDriverWait(driver, 10).until(lambda d: {py_str(plan['title'])} in d.title)")
             for t in plan["texts"]:
@@ -1278,7 +1283,7 @@ def test_file(feature: str, cases: list[dict], page: dict, profile: dict) -> Gen
         if err is True:
             body.append(f"    assert.ok(await p.isVisible(By.css({js_str(REJECT_SELECTOR)})), 'Validation error should be shown');")
         elif err is False:
-            body.append(f"    assert.strictEqual((await Promise.all((await driver.findElements(By.css({js_str(ACCEPT_SELECTOR)}))).map((e) => e.isDisplayed()))).filter(Boolean).length, 0, 'No validation error expected');")
+            body.append(f"    assert.strictEqual((await Promise.all((await driver.findElements(By.css({js_str(ACCEPT_SELECTOR)}))).map(async (e) => (await e.isDisplayed()) && !/{SUCCESS_TEXT}/i.test(await e.getText())))).filter(Boolean).length, 0, 'No validation error expected');")
         if plan["title"]:
             body.append(f"    await driver.wait(async () => (await driver.getTitle()).includes({js_str(plan['title'])}), 10000, {js_str('Expected the title to include ' + plan['title'])});")
         for t in plan["texts"]:

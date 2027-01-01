@@ -43,7 +43,15 @@ export interface Job {
   result: Record<string, any>;
 }
 
+export interface ScanState {
+  status: 'not_needed' | 'waiting' | 'running' | 'failed' | 'review' | 'done';
+  open_issues: number;
+  message: string;
+}
+
 export interface GateState {
+  scan: ScanState;
+  automation: { mode: string | null; branch: string | null; phase: string | null; stable: boolean | null; run_id: number | null };
   inputs: { documents: number; dev_repo: boolean; dev_repo_status: string; qa_repo: boolean; qa_repo_status: string; postman: number; environments: number; ok: boolean; errors: string[] };
   G1: { total: number; approved: number; pending: number; derived_pending: number; passed: boolean };
   G2: { total: number; decided: number; approved: number; passed: boolean };

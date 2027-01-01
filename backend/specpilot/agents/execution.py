@@ -27,11 +27,12 @@ from ..audit import record
 from ..config import settings
 from ..generators.codegen import NOT_VERIFIED
 from ..ingestion.postman import load_collection, load_environment
-from ..models import Document, Environment, PageObject, Project, Result, Run, Script, TestAccountRef, TestCase, now
+from ..models import Document, Environment, PageObject, Project, Result, Run, Script, SuspectedDefect, TestAccountRef, TestCase, now
 from ..security import mask, mask_known, read_secret
 from .exploration import is_allowed
 from .defects import Register, case_key, test_key
-from .script_gen import active_profile, workspace
+from . import evidence
+from .script_gen import active_profile, own_folder, workspace
 from .triage import LABELS, TEST_SIDE, assertions_preserved, classify
 from ..jobs import run_process
 
@@ -87,7 +88,59 @@ def commands(profile: dict, standard: bool = False) -> tuple[list[str] | None, l
     return None, []
 
 
+def repo_commands(profile: dict, root: Path, scripts: list[Script]) -> tuple[list[str] | None, list[str]]:
+    """Commands for an existing repository. Only the tests AutoQA Studio wrote are run, and the report goes to .autoqa/."""
+    lang, tool, runner = profile.get("language"), profile.get("tool"), profile.get("runner")
+    specs = sorted(s.path for s in scripts if s.kind in ("web", "api") and (root / s.path).exists())
+    if lang in ("typescript", "javascript"):
+        inst = (["yarn", "install"] if (root / "yarn.lock").exists() else ["pnpm", "install"] if (root / "pnpm-lock.yaml").exists()
+                else ["npm", "ci" if (root / "package-lock.json").exists() else "install", "--no-audit", "--no-fund"])
+        if inst[:2] == ["npm", "install"]:
+            inst.append("--no-package-lock")  # the repository has no lock file, and a run does not add one
+        if tool == "playwright":
+            return inst, ["npx", "playwright", "test", *specs, "--reporter=junit"]
+        if tool == "cypress":
+            return inst, ["npx", "cypress", "run", "--spec", ",".join(specs), "--reporter", "junit", "--reporter-options", "mochaFile=.autoqa/junit-[hash].xml"]
+        if runner == "jest":
+            return inst, ["npx", "jest", "--json", "--outputFile=.autoqa/jest.json", "--runTestsByPath", *specs]
+        settings_file = any(root.glob(".mocharc.*")) or '"mocha"' in _mocha_settings(root)
+        ts = [] if settings_file or lang != "typescript" else ["-r", "ts-node/register"]
+        return inst, ["npx", "mocha", *ts, "--reporter", "xunit", "--reporter-option", "output=.autoqa/junit.xml", *_only(root), *specs]
+    if lang == "python":
+        req = ["pip", "install", "-q", "-r", "requirements.txt"]
+        inst = ["poetry", "install"] if (root / "poetry.lock").exists() else req if (root / "requirements.txt").exists() else ["pip", "install", "-q", "-e", "."] if (root / "pyproject.toml").exists() or (root / "setup.py").exists() else None
+        # The environment of the repository, when it has one, holds its packages.
+        own = next((str(p) for p in (root / ".venv/bin/python", root / "venv/bin/python", root / ".venv/Scripts/python.exe", root / "venv/Scripts/python.exe") if p.exists()), "")
+        if own and inst and inst[0] == "pip":
+            inst = [own, "-m", *inst]
+        run = ["poetry", "run", "python"] if inst and inst[0] == "poetry" else [own or "python"]
+        return inst, [*run, "-m", "pytest", "-q", "--junitxml=.autoqa/junit.xml", *specs]
+    if lang == "java":
+        classes = [f"{p.split('/java/', 1)[-1].removesuffix('.java').replace('/', '.')}" for p in specs]
+        if (root / "pom.xml").exists():
+            mvn = str(root / "mvnw") if (root / "mvnw").exists() and not shutil.which("mvn") else "mvn"
+            return None, [mvn, "-B", "-q", "test", "-Dmaven.test.failure.ignore=true", "-DfailIfNoTests=false", "-Dtest=" + ",".join(classes)]
+        gradle = str(root / "gradlew") if (root / "gradlew").exists() and not shutil.which("gradle") else "gradle"
+        return None, [gradle, "test", "--continue", *[x for c in classes for x in ("--tests", c)]]
+    return None, []
+
+
+def _mocha_settings(root: Path) -> str:
+    try:
+        return re.sub(r'"(dev)?[dD]ependencies"\s*:\s*\{[^}]*\}|"scripts"\s*:\s*\{[^}]*\}', "", (root / "package.json").read_text(encoding="utf-8"))
+    except OSError:
+        return ""
+
+
+def _only(root: Path) -> list[str]:
+    """Mocha adds the files of its settings to the ones on the command line. Leave those out by running our files through --grep."""
+    return ["--grep", r"TC-\d"] if any(root.glob(".mocharc.*")) or '"mocha"' in _mocha_settings(root) else []
+
+
 def junit_reports(root: Path) -> list[Path]:
+    own = [*root.glob(".autoqa/junit*.xml"), *root.glob(".autoqa/jest.json")]
+    if own:
+        return own
     if is_standard(root):
         report = root / "reports" / "junit.xml"
         if report.exists():
@@ -108,9 +161,22 @@ def clear_reports(root: Path) -> None:
         old.unlink(missing_ok=True)
 
 
+def _parse_jest(path: Path) -> dict[str, dict]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    names = {"passed": "passed", "failed": "failed"}
+    return {f"{Path(f.get('name', '')).name}::{t.get('fullName', '')}": {"status": names.get(t.get("status"), "skipped"), "message": "\n".join(t.get("failureMessages") or [])[:6000], "time": float(t.get("duration") or 0) / 1000}
+            for f in data.get("testResults", []) for t in f.get("assertionResults", [])}
+
+
 def parse_junit(paths: list[Path]) -> dict[str, dict]:
     tests: dict[str, dict] = {}
     for p in paths:
+        if p.suffix == ".json":
+            tests.update(_parse_jest(p))
+            continue
         try:
             tree = ET.parse(p)
         except ET.ParseError:
@@ -206,15 +272,26 @@ def rerun_command(profile: dict, standard: bool, test_cmd: list[str], failing: l
         pattern = "|".join(f"{k}(?!\\d)" if k else re.escape(t.strip()) for k, t in zip(keys, titles))
         if len(pattern) > 20000:
             return test_cmd
-        return ["npx", "jest", *test_cmd[2:], "-t", pattern] if runner == "jest" else ["npx", "mocha", "--grep", pattern]
+        return ["npx", "jest", *test_cmd[2:], "-t", pattern] if runner == "jest" else _mocha_again(test_cmd, pattern)
     if lang == "java":
         methods = java_methods(titles, scripts)
         if not methods:
             return test_cmd
+        test_cmd = [x for i, x in enumerate(test_cmd) if not x.startswith("-Dtest=") and x != "--tests" and not (i and test_cmd[i - 1] == "--tests")]
         if profile.get("build_tool") == "gradle":
             return [*test_cmd, *[x for cls, names in methods.items() for n in names for x in ("--tests", f"{cls}.{n}")]]
         return [*test_cmd, "-Dtest=" + ",".join(f"{cls}#{'+'.join(names)}" for cls, names in methods.items()), "-Dsurefire.failIfNoSpecifiedTests=false"]
     return test_cmd
+
+
+def _mocha_again(test_cmd: list[str], pattern: str) -> list[str]:
+    if test_cmd[:2] != ["npx", "mocha"]:
+        return ["npx", "mocha", "--grep", pattern]
+    cmd = list(test_cmd)
+    if "--grep" in cmd:
+        cmd[cmd.index("--grep") + 1] = pattern
+        return cmd
+    return [*cmd[:2], "--grep", pattern, *cmd[2:]]
 
 
 def java_methods(titles: list[str], scripts: list[Script]) -> dict[str, list[str]] | None:
@@ -244,7 +321,7 @@ def _exec(cmd: list[str], root: Path, env: dict, docker_image: str | None, timeo
     if docker_image and shutil.which("docker"):
         env_args: list[str] = []
         for k, v in env.items():
-            if k.startswith(("SP_", "PM_", "BASE_URL", "SPECPILOT_", "CI", "HEADLESS", "TEST_USERNAME", "TEST_PASSWORD", "RETRIES", "ENV")):
+            if k.startswith(("SP_", "PM_", "BASE_URL", "SPECPILOT_", "CI", "HEADLESS", "TEST_USERNAME", "TEST_PASSWORD", "RETRIES", "ENV", "AUTOQA_", "CYPRESS_AUTOQA", "PLAYWRIGHT_JUNIT")):
                 env_args += ["-e", k]
         full = ["docker", "run", "--rm", "--network", "host", "-v", f"{root}:/work", "-w", "/work", *env_args, docker_image, *cmd]
     else:
@@ -258,13 +335,14 @@ def _exec(cmd: list[str], root: Path, env: dict, docker_image: str | None, timeo
         return 124, "Run timed out"
 
 
-def execute(db: Session, project: Project, run: Run, ai: AILayer, install: bool = False, use_docker: bool = False, unattended: bool = False, progress=lambda p, m="": None) -> dict:
+def execute(db: Session, project: Project, run: Run, ai: AILayer, install: bool = False, use_docker: bool = False, unattended: bool = False, progress=lambda p, m="": None, confirm: bool = False) -> dict:
+    """Run the generated tests. ``confirm`` adds a last run of the whole suite, which finds tests that pass only sometimes."""
     fp = active_profile(db, project)
     if not fp or not fp.confirmed:
         raise ValueError("Confirm the framework at gate G3 first")
     profile = fp.data
     root = workspace(project)
-    if not any(root.iterdir()):
+    if not root.is_dir() or not any(root.iterdir()):
         raise ValueError("Generate scripts first")
     env = db.get(Environment, run.environment_id) if run.environment_id else None
     if env:
@@ -276,13 +354,24 @@ def execute(db: Session, project: Project, run: Run, ai: AILayer, install: bool 
         ok, why, env = is_allowed(project.app_url, envs)
         if not ok:
             raise PermissionError(why)
-    install_cmd, test_cmd = commands(profile, is_standard(root))
+    scripts = list(db.scalars(select(Script).where(Script.project_id == project.id)))
+    in_repo = own_folder(project) is not None and not is_standard(root)
+    if in_repo and not any(s.kind in ("web", "api") for s in scripts):
+        raise ValueError("Generate scripts first")
+    install_cmd, test_cmd = repo_commands(profile, root, scripts) if in_repo else commands(profile, is_standard(root))
     if not test_cmd:
         raise ValueError("No test command for this framework")
     env_vars, secrets, token = _env_for_run(db, project, env, run)
+    if in_repo and not env_vars.get("BASE_URL") and project.app_url:
+        env_vars["BASE_URL"] = project.app_url
+    (root / ".autoqa").mkdir(exist_ok=True)
+    book = evidence.Evidence(project, run.id, root, secrets)
     if use_docker and not shutil.which("docker"):
         raise ValueError("Docker is not installed on this computer. Install and start Docker, or untick Run inside Docker.")
     image = DOCKER_IMAGES.get(f"{profile.get('tool')}-{profile.get('language')}") if use_docker else None
+    if in_repo:
+        report = f"{'/work' if image else root}/.autoqa/junit.xml"
+        env_vars.update(PLAYWRIGHT_JUNIT_OUTPUT_NAME=report, PLAYWRIGHT_JUNIT_OUTPUT_FILE=report)
     run.command = " ".join(test_cmd) + (f" (docker {image})" if image else "")
     run.status = "running"
     db.commit()
@@ -295,17 +384,21 @@ def execute(db: Session, project: Project, run: Run, ai: AILayer, install: bool 
             if profile.get("tool") == "playwright" and profile.get("language") in ("typescript", "javascript") and not settings.browser_path:
                 _exec(["npx", "playwright", "install", "chromium"], root, env_vars, image, timeout=1800)
         attempts: dict[str, list[dict]] = defaultdict(list)
-        scripts = list(db.scalars(select(Script).where(Script.project_id == project.id)))
         total_runs = max(1, run.reruns)
-        for i in range(total_runs):
+        for i in range(total_runs + (1 if confirm else 0)):
             # The first run is the whole suite. Later runs repeat only the tests that have failed every time so far.
             failing = [n for n, tries in attempts.items() if all(t["status"] == "failed" for t in tries)]
-            if i and not failing:
+            last = confirm and i == total_runs
+            if i and not failing and not last:
+                continue
+            if last and "(suite)" in attempts:
                 break
-            cmd = rerun_command(profile, is_standard(root), test_cmd, failing, scripts) if i else test_cmd
-            progress(10 + int(70 * i / total_runs), f"Run {i + 1} of up to {total_runs}" + (f": repeating {len(failing)} failed test(s)" if i else ""))
+            cmd = rerun_command(profile, is_standard(root), test_cmd, failing, scripts) if i and not last else test_cmd
+            progress(10 + int(70 * i / (total_runs + (1 if confirm else 0))), "Running every test once more to find the ones that pass only sometimes" if last else f"Run {i + 1} of up to {total_runs}" + (f": repeating {len(failing)} failed test(s)" if i else ""))
             clear_reports(root)
+            env_vars.update(book.begin(image))
             code, out = _exec(cmd, root, env_vars, image)
+            book.end()
             log_parts.append(f"$ {' '.join(cmd)[:2000]}  (attempt {i + 1}, exit {code})\n{out[-8000:]}")
             parsed = parse_junit(junit_reports(root))
             if not parsed:
@@ -313,13 +406,14 @@ def execute(db: Session, project: Project, run: Run, ai: AILayer, install: bool 
                     # Nothing ran. Repeating it gives the same answer.
                     attempts["(suite)"].append({"status": "failed", "message": f"The test tool stopped before it ran any test (exit code {code}).\n{out[-4000:]}"})
                 break
-            by_case = {test_key(n): n for n in failing}
+            again = list(attempts) if last else failing
+            by_case = {test_key(n): n for n in again}
             for name, res in parsed.items():
-                known = name if not i or name in failing else by_case.get(test_key(name))
+                known = name if not i or name in again else by_case.get(test_key(name))
                 if known:
                     attempts[known].append(res)
         progress(85, "Classifying failures")
-        summary = classify_and_store(db, project, run, attempts, secrets, unattended, ai)
+        summary = classify_and_store(db, project, run, attempts, secrets, unattended, ai, book)
     finally:
         if token:
             runtime.revoke_run_token(token)
@@ -333,7 +427,7 @@ def execute(db: Session, project: Project, run: Run, ai: AILayer, install: bool 
     return summary
 
 
-def classify_and_store(db: Session, project: Project, run: Run, attempts: dict[str, list[dict]], secrets: list[str], unattended: bool, ai: AILayer) -> dict:
+def classify_and_store(db: Session, project: Project, run: Run, attempts: dict[str, list[dict]], secrets: list[str], unattended: bool, ai: AILayer, proof: evidence.Evidence | None = None) -> dict:
     """Save one result per test and give every failure a class and a reason."""
     counts: dict[str, int] = defaultdict(int)
     classes: dict[str, int] = defaultdict(int)
@@ -348,6 +442,8 @@ def classify_and_store(db: Session, project: Project, run: Run, attempts: dict[s
         for key, why in unverified.items():
             if key not in reported:  # some tools leave skipped tests out of the report
                 attempts[f"{key} {titles.get(key, '')}".strip()].append({"status": "skipped", "message": NOT_VERIFIED + why})
+    confirmed = {key: f"{d.key} {d.title}" for d in db.scalars(select(SuspectedDefect).where(SuspectedDefect.project_id == project.id, SuspectedDefect.source == "code_review", SuspectedDefect.status == "confirmed"))
+                 for key in d.test_case_keys or []}
     book = Register(db, project, "execution", f"Run {run.id}")
     passed_keys: set[str] = set()
     for name, tries in attempts.items():
@@ -363,10 +459,14 @@ def classify_and_store(db: Session, project: Project, run: Run, attempts: dict[s
             passed_keys.add(test_key(name))
         else:
             cls, reason = classify(message, outcomes, unattended)
+            if cls in ("product_defect", "needs_human") and case_key(name) in confirmed:
+                cls, reason = "product_defect", f"Known issue you confirmed in the dev repo scan: {confirmed[case_key(name)]}"[:1000]
             status = {"flaky": "flaky", "blocked": "blocked", "needs_human": "needs_human"}.get(cls, "failed")
             classes[cls] += 1
         counts[status] += 1
         res = Result(run_id=run.id, test_name=name[:500], status=status, attempts=[{"status": t["status"], "time": t.get("time", 0)} for t in tries], classification=cls, reason=reason, message=message)
+        if proof:
+            proof.fill(res, outcomes)
         db.add(res)
         db.flush()
         if cls == "product_defect":
@@ -453,6 +553,18 @@ def _try_locator_fix(db: Session, project: Project, res: Result, ai: AILayer) ->
     res.fixed = True
     res.fix_note = f"Locator fixed in {path}: {(fix or {}).get('note', '')}. Re-run to confirm."
     record(db, "locator_fixed", project.id, actor="agent", path=path, test=res.test_name)
+
+
+def remove_run(run_id: int) -> None:
+    """Take a half-finished run out of the list (after a cancel)."""
+    from ..db import session_scope
+
+    with session_scope() as s:
+        for res in s.scalars(select(Result).where(Result.run_id == run_id)):
+            s.delete(res)
+        old = s.get(Run, run_id)
+        if old:
+            s.delete(old)
 
 
 def host_of(url: str) -> str:

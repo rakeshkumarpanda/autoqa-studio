@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api, P } from '../../api';
 import { Badge, Card, Empty, Gate, JobButton, UploadButton, useData } from '../../components';
 import type { TabProps } from '../Project';
@@ -85,6 +86,18 @@ export default function TestCases({ project, reload }: TabProps) {
         )}
         {cov?.uncovered?.length > 0 && <div className="notice amber" style={{ marginTop: 8 }}>Not covered yet: {cov.uncovered.join(', ')}</div>}
       </Card>
+      {project.state!.G2.passed && project.state!.scan.status !== 'not_needed' && (
+        <div className={`notice ${project.state!.scan.status === 'done' ? '' : 'amber'}`}>
+          {{
+            running: 'The dev repo scan started by itself and is checking the approved test cases.',
+            review: `The dev repo scan found ${project.state!.scan.open_issues} issue(s) that need your decision.`,
+            failed: 'The dev repo scan did not finish.',
+            waiting: project.state!.scan.message || 'The dev repo scan has not run yet.',
+            done: 'The dev repo scan is finished.',
+          }[project.state!.scan.status as string]}{' '}
+          <Link to={`/projects/${project.id}/automation`}>Open Automation</Link>
+        </div>
+      )}
       <Card
         title={`Test cases (${shown.length})`}
         actions={

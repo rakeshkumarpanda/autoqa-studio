@@ -17,7 +17,7 @@ export default function Overview({ project }: TabProps) {
       <Card title="Workflow gates">
         <div className="grid3">
           <Gate name="Inputs" passed={s.inputs.ok}>
-            {s.inputs.documents} documents, dev repo {s.inputs.dev_repo ? s.inputs.dev_repo_status : 'not added'}, QA repo {s.inputs.qa_repo ? s.inputs.qa_repo_status : 'not added'}, {s.inputs.postman} Postman collections, {s.inputs.environments} environments.{' '}
+            {s.inputs.documents} documents, dev repo {s.inputs.dev_repo ? s.inputs.dev_repo_status : 'not added'}, automation framework {s.automation.mode ? 'chosen' : s.inputs.qa_repo ? s.inputs.qa_repo_status : 'not chosen'}, {s.inputs.postman} Postman collections, {s.inputs.environments} environments.{' '}
             <Link to={`${base}/inputs`}>Open inputs</Link>
           </Gate>
           <Gate name="G1 Requirements" passed={s.G1.passed}>
@@ -29,6 +29,10 @@ export default function Overview({ project }: TabProps) {
           </Gate>
           <Gate name="G3 Framework" passed={s.G3.passed}>
             {s.G3.profile ? `Profile from ${s.G3.source}.` : 'No framework chosen yet.'} <Link to={`${base}/framework`}>Open</Link>
+          </Gate>
+          <Gate name="Automation" passed={['review', 'pushed'].includes(s.automation.phase || '')}>
+            {s.scan.status === 'review' ? `${s.scan.open_issues} issue(s) from the dev repo scan need your decision. ` : ''}
+            {s.automation.phase === 'pushed' ? 'The branch is pushed.' : s.automation.phase === 'review' ? 'The report waits for your review.' : 'Not run yet.'} <Link to={`${base}/automation`}>Open</Link>
           </Gate>
           <Gate name="G4 Scripts" passed={s.G4.passed}>
             {s.G4.scripts} script files, {s.G4.in_pr} in a pull request. <Link to={`${base}/scripts`}>Open</Link>
@@ -50,13 +54,12 @@ export default function Overview({ project }: TabProps) {
       )}
       <Card title="Suggested order">
         <ol className="steps">
-          <li>Add documents, repositories, the Postman collection and the test environment on Inputs.</li>
-          <li>Generate requirements and approve them (G1). Items derived from code are labelled DERIVED.</li>
-          <li>Run the code review to list suspected defects.</li>
-          <li>Generate test cases, export to Excel for review, then import the decisions (G2).</li>
-          <li>Confirm the framework (G3) and explore the application.</li>
-          <li>Generate scripts, check the quality gates and approve or raise a pull request (G4).</li>
-          <li>Run the tests until every failure is explained, then triage results and defects (G5).</li>
+          <li>Add documents, the dev repo, the automation framework and the test environment on Inputs.</li>
+          <li>Generate the test cases, then approve or reject each one (G2).</li>
+          <li>The dev repo scan starts by itself and checks the approved test cases. Confirm or reject each issue on Automation. There is no scan when the test cases came from the dev repo itself.</li>
+          <li>Give the branch a name and confirm the framework (G3).</li>
+          <li>Start automation. The branch is created first, then the scripts are written and run until no flaky test or false failure is left.</li>
+          <li>Review the execution report and the changed files, then push the branch yourself.</li>
         </ol>
       </Card>
     </>

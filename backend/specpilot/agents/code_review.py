@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from ..ai.layer import AILayer, to_confidence, chunk_text
 from ..ingestion.code_index import SearchIndex, read_snippet, tokens
 from ..ingestion.scoping import scope_filter
-from ..models import Project, Repository, Requirement, now
+from ..models import Project, Repository, Requirement, TestCase, now
 from ..security import mask
 from .defects import OPEN, Register
 
@@ -144,13 +144,46 @@ def offline_findings(root: Path, index: dict, predicate, reqs: list[Requirement]
     return out[:500]
 
 
-def run(db: Session, project: Project, ai: AILayer, progress=lambda p, m="": None) -> dict:
+CASES = """
+Approved test cases come with the requirements. Report only problems that would make one of these test cases fail,
+or that one of them is there to find. Add the key "test_case_keys": a list with the keys of those test cases."""
+
+
+def cases_for(finding: dict, cases: list[TestCase]) -> list[str]:
+    """The approved test cases a finding of the built-in rules belongs to."""
+    ref = str(finding.get("rule_ref") or "")
+    mine = [c for c in cases if c.requirement_key and c.requirement_key == ref]
+    if mine:
+        # Only the cases about this value, when the requirement holds several rules.
+        value = re.search(r"says (\d+(?:\.\d+)?)", str(finding.get("title")))
+        near = [c for c in mine if value and re.search(rf"(?<![\d.]){re.escape(value.group(1))}(?![\d])", _case_text(c))]
+        return [c.key for c in near or mine]
+    if not ref.startswith("OWASP") and finding.get("category") != "Missing validation":
+        return []
+    want = "security" if finding.get("category") == "Security" else "negative"
+    about = _norm_words(Path(str(finding.get("file"))).stem + " " + str(finding.get("evidence"))) - _COMMON
+    return [c.key for c in cases if want in (c.test_type or "").lower() and len(about & (_norm_words(_case_text(c)) - _COMMON)) >= (1 if want == "security" else 2)]
+
+
+_COMMON = {"test", "value", "user", "data", "page", "get", "post", "put", "app", "main", "index", "return", "string", "self", "request", "name", "select", "from", "where", "with", "new", "public", "void", "id", "error", "input", "open", "click", "enter"}
+
+
+def _case_text(c: TestCase) -> str:
+    steps = " ".join(f"{x.get('action', '')} {x.get('expected', '')}" for x in c.steps or [])
+    return f"{c.title} {c.feature or ''} {steps} {c.expected or ''} {c.test_data or ''}"
+
+
+def run(db: Session, project: Project, ai: AILayer, progress=lambda p, m="": None, cases: list[TestCase] | None = None) -> dict:
+    """Review the code. With ``cases`` only problems that belong to these approved test cases are reported."""
     repo = db.scalar(select(Repository).where(Repository.project_id == project.id, Repository.role == "dev", Repository.status == "indexed"))
     if not repo:
         raise ValueError("Connect and index the dev repo first")
     root = Path(repo.local_path)
     predicate = scope_filter(repo.index.get("scope", {}), project.client, project.product)
     reqs = list(db.scalars(select(Requirement).where(Requirement.project_id == project.id, Requirement.status == "approved")))
+    if cases is not None:
+        behind = {c.requirement_key for c in cases}
+        reqs = [r for r in db.scalars(select(Requirement).where(Requirement.project_id == project.id)) if r.key in behind]
     if ai.is_offline("defect_review"):
         findings = offline_findings(root, repo.index, predicate, reqs)
         by_rules = len(findings)
@@ -161,21 +194,28 @@ def run(db: Session, project: Project, ai: AILayer, progress=lambda p, m="": Non
         search = SearchIndex(root)
         snippets = []
         seen: set = set()
-        for r in reqs[:60]:
-            for hit in search.search(f"{r.title} {r.description}", limit=3, path_filter=predicate):
+        topics = [f"{r.title} {r.description}" for r in reqs[:60]] + [f"{c.title} {c.expected}" for c in (cases or [])[:60]]
+        for topic in topics:
+            for hit in search.search(topic, limit=3, path_filter=predicate):
                 if (hit["path"], hit["start"]) in seen:
                     continue
                 seen.add((hit["path"], hit["start"]))
                 snippets.append(f"### {hit['path']} lines {hit['start']}-{hit['end']}\n{read_snippet(root, hit['path'], hit['start'], hit['end'])}")
         req_text = json.dumps([{"key": r.key, "title": r.title, "description": r.description, "details": r.details} for r in reqs], indent=1)
+        system, case_text = SYSTEM, ""
+        if cases is not None:
+            system += CASES
+            case_text = "Approved test cases:\n" + json.dumps([{"key": c.key, "requirement": c.requirement_key, "title": c.title, "steps": c.steps, "test_data": c.test_data, "expected": c.expected} for c in cases], indent=1)[:80000] + "\n\n"
         chunks = chunk_text("\n\n".join(snippets), ai.context_limit_chars("defect_review", 150_000))
         for i, chunk in enumerate(chunks):
             progress(20 + int(70 * i / max(1, len(chunks))), f"Reviewing code part {i + 1} of {len(chunks)}")
-            res = ai.complete_json("defect_review", SYSTEM, f"Approved requirements:\n{req_text[:60000]}\n\nCode:\n{chunk}", offline=lambda: [])
+            res = ai.complete_json("defect_review", system, f"Approved requirements:\n{req_text[:60000]}\n\n{case_text}Code:\n{chunk}", offline=lambda: [])
             findings.extend(res if isinstance(res, list) else (res.get("findings", []) if isinstance(res, dict) else []))
     findings = [fd for fd in findings if isinstance(fd, dict)]
     book = Register(db, project, "code_review", f"Code review of {now():%d %b %Y}")
     used: dict[str, int] = {}
+    known = {c.key for c in cases or []}
+    count = left_out = 0
     for i, fd in enumerate(findings):
         line_m = re.search(r"\d+", str(fd.get("line") or "0"))
         fields = {
@@ -184,6 +224,10 @@ def run(db: Session, project: Project, ai: AILayer, progress=lambda p, m="": Non
             "evidence": mask(str(fd.get("evidence", ""))), "severity": str(fd.get("severity") or "Medium").strip().capitalize()[:10],
             "confidence": to_confidence(fd.get("confidence"), 0.5),
         }
+        if cases is not None:
+            keys = cases_for(fd, cases) if i < by_rules else [k for k in fd.get("test_case_keys") or [] if k in known] if isinstance(fd.get("test_case_keys"), list) else []
+            fields["test_case_keys"] = keys
+        count += 1
         if i < by_rules:
             # The line number moves when code above it changes, so the key uses the code line itself.
             about = "" if fields["category"] == "Calculation difference" else fields["evidence"]
@@ -191,8 +235,16 @@ def run(db: Session, project: Project, ai: AILayer, progress=lambda p, m="": Non
             used[base] = used.get(base, 0) + 1
             key = base if used[base] == 1 else f"{base}:{used[base]}"
             old = book.find(key) or next((d for d in book.rows if not d.match_key and d.id not in book.touched and (d.title, d.file) == (fields["title"], fields["file"])), None)
+            if cases is not None and not keys:
+                count, left_out = count - 1, left_out + 1
+                if old:
+                    book.touched.add(old.id)  # still in the code, only not about these test cases
+                continue
             book.report(key, old, **fields)
         else:
+            if cases is not None and not keys:
+                count, left_out = count - 1, left_out + 1
+                continue
             old = book.find_similar(fields["file"], fields["title"])
             book.report(old.match_key if old and old.match_key else f"ai:{fields['file']}|{fields['title']}", old, **fields)
     fixed = 0
@@ -210,4 +262,4 @@ def run(db: Session, project: Project, ai: AILayer, progress=lambda p, m="": Non
         elif not d.match_key and d.status == "suspected":
             db.delete(d)  # written by a version that listed every finding again on each review
     db.flush()
-    return {"count": len(findings), "fixed": fixed, "warnings": ai.warnings}
+    return {"count": count, "fixed": fixed, "cases": len(cases or []), "left_out": left_out, "warnings": ai.warnings}

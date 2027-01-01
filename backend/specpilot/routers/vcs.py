@@ -18,7 +18,7 @@ from ..connectors import vcs
 from ..db import get_db
 from ..ingestion.code_index import build_index
 from ..ingestion.scoping import discover
-from ..models import FrameworkProfile, Repository, Secret, VCSAccount
+from ..models import FrameworkProfile, Project, Repository, Secret, VCSAccount
 from ..security import read_secret, store_secret
 from .common import progress_cb, project_or_404, run_job, to_dict
 
@@ -159,6 +159,8 @@ def add_repo(project_id: int, body: RepoIn, db: Session = Depends(get_db)):
 
 
 def _index_job(project_id: int, repo_id: int) -> int:
+    from ..agents import scan
+
     def work(db, project, ai, ctx):
         r = db.get(Repository, repo_id)
         token = None
@@ -188,6 +190,9 @@ def _index_job(project_id: int, repo_id: int) -> int:
             prof["app_type"] = project.app_type
             db.add(FrameworkProfile(project_id=project.id, source="repo", data=prof, confirmed=False))
         record(db, "repo_indexed", project.id, actor="agent", role=r.role, files=index["file_count"], symbols=index["symbol_count"])
+        db.commit()
+        if r.role == "dev":
+            scan.start_if_ready(db, project)  # the test cases may be approved already
         return {"files": index["file_count"], "symbols": index["symbol_count"], "languages": index["languages"]}
 
     return run_job("index_repo", project_id, work)
@@ -198,6 +203,8 @@ def reindex(project_id: int, repo_id: int, db: Session = Depends(get_db)):
     r = db.get(Repository, repo_id)
     if not r or r.project_id != project_id:
         raise HTTPException(404, "Repository not found")
+    if r.role == "qa" and (db.get(Project, project_id).settings or {}).get("automation"):
+        raise HTTPException(409, "This is the automation repository. Use Read the framework again on the Framework tab.")
     return {"job_id": _index_job(project_id, repo_id)}
 
 

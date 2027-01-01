@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { api, P } from '../../api';
 import { Badge, Card, Empty, ErrorText, Field, JobButton, JobStatus, UploadButton, useData, useJob } from '../../components';
 import type { TabProps } from '../Project';
+import AutomationRepo from './AutomationRepo';
 
 const TEMPLATE_COLUMNS = [
   'TC ID', 'Requirement ID', 'Module', 'Feature', 'Scenario', 'Test Case Title', 'Test Type', 'Priority',
@@ -14,6 +15,7 @@ export default function Inputs(props: TabProps) {
     <>
       <Documents {...props} />
       <Repositories {...props} />
+      <AutomationRepo {...props} />
       <Environments {...props} />
       <TemplateMapping {...props} />
       <GenerateTests {...props} />
@@ -39,6 +41,7 @@ function Documents({ project, reload }: TabProps) {
         <>
           <UploadButton url={url} label="Add requirement documents" multiple extra={{ role: 'requirements' }} accept=".pdf,.docx,.xlsx,.md,.txt" onDone={done} />
           <UploadButton url={url} label="Add rate table" multiple extra={{ role: 'rate_table' }} accept=".pdf,.docx,.xlsx,.md,.txt" onDone={done} />
+          <UploadButton url={url} label="Add coding standards" multiple extra={{ role: 'coding_rules' }} accept=".pdf,.docx,.xlsx,.md,.txt" onDone={done} />
           {project.app_type !== 'web' && (
             <>
               <UploadButton url={url} label="Postman collection" multiple extra={{ role: 'postman' }} accept=".json" onDone={done} />
@@ -48,8 +51,8 @@ function Documents({ project, reload }: TabProps) {
         </>
       }
     >
-      <p className="muted small">Supported: PDF, Word, Excel, Markdown and text. Postman secrets are masked on upload and never written into generated code.</p>
-      {docs && docs.filter((d) => d.role !== 'template').length === 0 && <Empty>No documents yet. Without documents, AutoQA Studio can derive requirements from the dev repo. Those are labelled DERIVED.</Empty>}
+      <p className="muted small">Supported: PDF, Word, Excel, Markdown and text. Postman secrets are masked on upload and never written into generated code. Coding standards are followed when scripts are written for your framework.</p>
+      {docs && docs.filter((d) => d.role !== 'template').length === 0 && <Empty>No documents yet. Without documents, AutoQA Studio can derive requirements from the running app or the dev repo. Those are labelled DERIVED.</Empty>}
       {docs && docs.filter((d) => d.role !== 'template').length > 0 && (
         <div className="table-wrap">
           <table>
@@ -90,7 +93,9 @@ function Documents({ project, reload }: TabProps) {
 
 function Repositories({ project, reload }: TabProps) {
   const base = `/api/vcs/projects/${project.id}/repos`;
-  const { data: repos, reload: reloadRepos } = useData<any[]>(base);
+  const { data: all, reload: reloadRepos } = useData<any[]>(base);
+  // The automation repository has its own card below.
+  const repos = all?.filter((r) => r.role === 'dev' || !project.state?.automation?.mode);
   const { data: accounts } = useData<any[]>('/api/vcs/accounts');
   const [f, setF] = useState({ role: 'dev', url: '', branch: '', account_id: '' });
   const [err, setErr] = useState('');
@@ -111,13 +116,9 @@ function Repositories({ project, reload }: TabProps) {
     }
   };
   return (
-    <Card title="Repositories">
-      <p className="muted small">The dev repo is read to derive requirements, review code and scope by client and product. The QA repo is your existing automation framework. Sign in to your Git provider under Git accounts first for private repos.</p>
+    <Card title="Dev repository">
+      <p className="muted small">The dev repo is the code of the application. With documents or an app URL, it is scanned against the approved test cases before automation. When it is the only input, the test cases come from it. Sign in to your Git provider under Git accounts first for private repos.</p>
       <div className="row">
-        <select style={{ width: 120 }} value={f.role} onChange={(e) => setF({ ...f, role: e.target.value })} aria-label="Repository role">
-          <option value="dev">Dev repo</option>
-          <option value="qa">QA repo</option>
-        </select>
         <input style={{ flex: 2, minWidth: 260 }} placeholder="https://github.com/org/repo.git" value={f.url} onChange={(e) => setF({ ...f, url: e.target.value })} aria-label="Repository URL" />
         <input style={{ width: 140 }} placeholder="Branch (optional)" value={f.branch} onChange={(e) => setF({ ...f, branch: e.target.value })} aria-label="Branch" />
         <select style={{ width: 200 }} value={f.account_id} onChange={(e) => setF({ ...f, account_id: e.target.value })} aria-label="Git account">
@@ -412,21 +413,23 @@ function TemplateMapping({ project, reload }: TabProps) {
 
 function GenerateTests({ project, reload }: TabProps) {
   const st = project.state!.inputs;
-  const source = st.documents > 0 ? 'documents' : st.dev_repo ? 'code' : 'exploration';
+  const hasUrl = !!project.app_url || st.environments > 0;
+  const source = st.documents > 0 ? 'documents' : hasUrl || !st.dev_repo ? 'exploration' : 'code';
+  const scanNext = st.dev_repo && source !== 'code' ? ' After you approve the test cases, the dev repo is scanned against them.' : '';
   const [autoApprove, setAutoApprove] = useState(true);
   const [panel, setPanel] = useState(project.settings?.agent_panel !== false);
   const [maxPages, setMaxPages] = useState(25);
   const [result, setResult] = useState<any>(null);
   const base = `/projects/${project.id}`;
   const steps: Record<string, string> = {
-    documents: `Your ${st.documents} requirement document(s) will be used.`,
-    code: `No documents, so the dev repo implementation will be used. Requirements are labelled DERIVED.${st.dev_repo_status && st.dev_repo_status !== 'indexed' ? ` The repo is ${st.dev_repo_status}, so wait for indexing to finish.` : ''}`,
-    exploration: `No documents and no dev repo, so a browser will sign in with the test account above and explore ${project.app_url || 'the app'}. Requirements are labelled DERIVED.`,
+    documents: `Your ${st.documents} requirement document(s) will be used.${scanNext}`,
+    code: `No documents and no app URL, so the dev repo implementation will be used. Requirements are labelled DERIVED.${st.dev_repo_status && st.dev_repo_status !== 'indexed' ? ` The repo is ${st.dev_repo_status}, so wait for indexing to finish.` : ''}`,
+    exploration: `No documents, so a browser will sign in with the test account above and explore ${project.app_url || 'the app'}. Requirements are labelled DERIVED.${scanNext}`,
   };
   return (
     <Card title="Generate test cases">
       <p className="muted small">
-        AutoQA Studio picks the source in this order: 1. requirement documents, 2. the dev repo implementation, 3. exploring the running app. It writes the requirements and then the test cases.
+        AutoQA Studio picks the source in this order: 1. requirement documents, 2. the running app at its URL, 3. the dev repo implementation. It writes the requirements and then the test cases.
       </p>
       <div className="notice small">{steps[source]}</div>
       <div className="row" style={{ margin: '8px 0' }}>

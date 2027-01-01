@@ -82,12 +82,13 @@ def health():
     return {"ok": True, "version": __version__}
 
 
-from .routers import ai, framework_builder, projects, vcs, workflow  # noqa: E402
+from .routers import ai, automation, framework_builder, projects, vcs, workflow  # noqa: E402
 
 app.include_router(projects.router)
 app.include_router(ai.router)
 app.include_router(vcs.router)
 app.include_router(workflow.router)
+app.include_router(automation.router)
 app.include_router(framework_builder.router)
 
 _dist = Path(os.environ.get("SPECPILOT_WEB_DIR", Path(__file__).resolve().parents[2] / "frontend" / "dist"))

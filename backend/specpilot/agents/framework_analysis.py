@@ -131,7 +131,7 @@ def analyse(root: Path) -> dict:
             if re.search(r"(?i)util|helper|support|common|factory|manager|reader|generator", cname) or re.search(r"(?i)/(utils?|helpers?|support|common)/", low):
                 methods = re.findall(r"(?:public|static|def|export\s+function|function)\s+(?:[\w<>\[\]]+\s+)?(\w+)\s*\(", src)
                 utilities.append({"name": cname, "path": rel, "methods": sorted(set(methods))[:40]})
-        if re.search(r"(?i)(test|spec)s?[/\\.]|_test\.py$|test_\w+\.py$|\.cy\.[jt]s$|\.spec\.[jt]s$|Test\.java$|Tests?\.cs$", rel):
+        if Path(rel).name not in ("conftest.py", "__init__.py") and re.search(r"(?i)(test|spec)s?[/\\.]|_test\.py$|test_\w+\.py$|\.cy\.[jt]s$|\.spec\.[jt]s$|Test\.java$|Tests?\.cs$", rel):
             tests.append(rel)
         if re.search(r"@DataProvider|@pytest\.mark\.parametrize|@ParameterizedTest|test\.each|\.forEach\(", src):
             data_providers.append(rel)

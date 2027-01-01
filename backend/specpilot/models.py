@@ -252,6 +252,7 @@ class SuspectedDefect(TimestampMixin, Base):
     seen_count: Mapped[int] = mapped_column(Integer, default=1)
     last_seen: Mapped[str] = mapped_column(String(100), default="")
     history: Mapped[list] = mapped_column(JSON, default=list)
+    test_case_keys: Mapped[list] = mapped_column(JSON, default=list)  # approved test cases this problem would fail
 
 
 class FrameworkProfile(TimestampMixin, Base):
@@ -280,7 +281,7 @@ class Script(TimestampMixin, Base):
     __tablename__ = "scripts"
     id: Mapped[int] = mapped_column(primary_key=True)
     project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
-    kind: Mapped[str] = mapped_column(String(10))  # web | api | support
+    kind: Mapped[str] = mapped_column(String(10))  # web | api | page | support | changed (a file of the existing repository)
     path: Mapped[str] = mapped_column(String(500))
     code: Mapped[str] = mapped_column(Text)
     test_case_keys: Mapped[list] = mapped_column(JSON, default=list)
@@ -314,6 +315,10 @@ class Result(Base):
     fixed: Mapped[bool] = mapped_column(Boolean, default=False)
     fix_note: Mapped[str] = mapped_column(Text, default="")
     triage_status: Mapped[str] = mapped_column(String(20), default="open")  # open | confirmed | quarantined | resolved
+    steps: Mapped[list] = mapped_column(JSON, default=list)  # what the test did: element, action, value, checks
+    logs: Mapped[str] = mapped_column(Text, default="")
+    screenshot: Mapped[str] = mapped_column(String(300), default="")  # last page, below the artifacts folder
+    page_url: Mapped[str] = mapped_column(Text, default="")
 
 
 class RuntimePrompt(TimestampMixin, Base):

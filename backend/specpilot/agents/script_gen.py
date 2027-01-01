@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 from sqlalchemy import select
@@ -24,13 +25,15 @@ from sqlalchemy.orm import Session
 from ..ai.layer import AILayer
 from ..config import settings
 from ..generators.api import api_tests
-from ..generators.codegen import journey_test_file, GenFile, page_object, test_file
+from ..generators.codegen import _fields, journey_test_file, GenFile, page_object, test_file
 from ..generators.scaffold import scaffold
+from ..generators.steps import record_steps
 from ..framework_builder.network_support import network_files
 from ..framework_builder.project import adapt, prepare_profile, project_framework, python_packages, standard_supported
 from ..ingestion.code_index import tokens
 from ..ingestion.postman import load_collection, load_environment
-from ..models import Environment, Document, FrameworkProfile, PageObject, Project, Repository, Script, TestCase
+from ..models import Environment, Document, FrameworkProfile, PageObject, Project, Repository, Script, SuspectedDefect, TestCase
+from . import existing, standards_rules
 from .framework_analysis import summary
 from .triage import assertions, assertions_preserved
 from ..jobs import run_process
@@ -41,12 +44,22 @@ Rules:
 - Use only the page objects, base classes and utilities listed. Do not duplicate utilities.
 - Credentials and OTPs come from environment variables or the OTP provider. Never hard-code secrets.
 - Keep every existing assertion. Add assertions that check the expected result.
+- When coding_rules are given, follow them. They win over the style of the existing code.
 - Do not mark tests as skipped unless they were skipped already.
 - A test skipped with a reason that starts with "Not verified" may be completed only when you can check its expected result on the screen. Then remove the skip and add an assertion on that exact text or value. Otherwise leave it skipped. "No error is shown" is not a check.
 Return only JSON: {"code": "<full file content>"}."""
 
 
+def own_folder(project: Project) -> Path | None:
+    """The automation repository of this project (a clone, or a folder the person chose). None when none was set."""
+    path = ((project.settings or {}).get("automation") or {}).get("workspace")
+    return Path(path) if path else None
+
+
 def workspace(project: Project) -> Path:
+    chosen = own_folder(project)
+    if chosen:
+        return chosen
     p = settings.data_dir / "workspaces" / f"project-{project.id}"
     p.mkdir(parents=True, exist_ok=True)
     return p
@@ -169,12 +182,20 @@ def _read(path: Path) -> str | None:
         return None
 
 
-def save_files(db: Session, project: Project, root: Path, files: list[GenFile], profile: dict) -> dict:
+def write_text(target: Path, code: str) -> None:
+    """Write a file with the line endings it already has."""
+    crlf = target.exists() and b"\r\n" in target.read_bytes()[:100_000]
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(code.replace("\r\n", "\n"), encoding="utf-8", newline="\r\n" if crlf else "\n")
+
+
+def save_files(db: Session, project: Project, root: Path, files: list[GenFile], profile: dict, guard: bool = False) -> dict:
     """Write generated files next to what is there, without losing anybody's edits.
 
     A file changed by hand (or by a locator fix) since it was generated stays as it is. When the new version
     differs from the last generated one, it is stored with the script so a person can compare and choose.
     Files that are no longer generated are removed, unless they were edited.
+    With ``guard`` the folder belongs to the person: a file that was there before is never overwritten or removed.
     """
     previous: dict[str, Script] = {}
     for s in db.scalars(select(Script).where(Script.project_id == project.id).order_by(Script.id)):
@@ -182,7 +203,7 @@ def save_files(db: Session, project: Project, root: Path, files: list[GenFile], 
             db.delete(previous[s.path])  # copies left by older versions
         previous[s.path] = s
     base = root.resolve()
-    stats = {"checks": [], "kept": [], "waiting": [], "removed": []}
+    stats = {"checks": [], "kept": [], "waiting": [], "removed": [], "present": []}
     seen: set[str] = set()
     for f in files:
         target = (root / f.path).resolve()
@@ -191,8 +212,16 @@ def save_files(db: Session, project: Project, root: Path, files: list[GenFile], 
         seen.add(f.path)
         old = previous.get(f.path)
         disk, new_sha = _read(target), _sha(f.code)
+        if guard and not old and target.exists():
+            stats["present"].append(f.path)
+            continue
         quality = dict(old.quality or {}) if old else {}
         last_sha = quality.get("generated_sha") or (_sha(old.code) if old else "")
+        if quality.get("formatted_from") == new_sha and disk is not None and _sha(disk) == last_sha:
+            stats["checks"].append(quality.get("syntax") or syntax_check(target, profile))
+            old.kind, old.test_case_keys = f.kind, f.cases
+            continue  # the same code, only formatted by the repository's own tool
+        quality.pop("formatted_from", None)
         edited = disk is not None and _sha(disk) not in (last_sha, new_sha)
         quality.pop("no_longer_generated", None)
         if edited:
@@ -205,8 +234,7 @@ def save_files(db: Session, project: Project, root: Path, files: list[GenFile], 
         else:
             code = f.code
             quality.pop("pending_code", None)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(f.code, encoding="utf-8")
+            write_text(target, f.code)
         check = syntax_check(target, profile)
         stats["checks"].append(check)
         quality.update({"syntax": check, "generated_sha": new_sha, "edited": edited, "not_verified": still_unverified(code, f.unverified) if edited else f.unverified})
@@ -218,7 +246,7 @@ def save_files(db: Session, project: Project, root: Path, files: list[GenFile], 
         else:
             db.add(Script(project_id=project.id, kind=f.kind, path=f.path, code=code, test_case_keys=f.cases, quality=quality, status="draft"))
     for path, old in previous.items():
-        if path in seen:
+        if path in seen or old.kind == "changed":
             continue
         target = (root / path).resolve()
         disk = _read(target) if target.is_relative_to(base) else None
@@ -233,6 +261,47 @@ def save_files(db: Session, project: Project, root: Path, files: list[GenFile], 
         stats["removed"].append(path)
     db.flush()
     return stats
+
+
+def save_changes(db: Session, project: Project, root: Path, changes: list, profile: dict) -> list[str]:
+    """Write the commented additions to files of the existing repository, and keep the text from before for the review."""
+    rows = {s.path: s for s in db.scalars(select(Script).where(Script.project_id == project.id, Script.kind == "changed"))}
+    done = []
+    for c in changes:
+        target, old = root / c.path, rows.pop(c.path, None)
+        disk = _read(target)
+        if disk is None:
+            continue
+        quality = dict(old.quality or {}) if old else {}
+        if old and _sha(disk) == _sha(c.code):
+            old.test_case_keys = c.cases
+            continue
+        write_text(target, c.code)
+        quality.update({"original_code": c.original, "note": c.note, "review": "waiting", "generated_sha": _sha(c.code), "syntax": syntax_check(target, profile)})
+        if old:
+            old.code, old.quality, old.test_case_keys, old.status = c.code, quality, c.cases, "draft"
+        else:
+            db.add(Script(project_id=project.id, kind="changed", path=c.path, code=c.code, test_case_keys=c.cases, quality=quality, status="draft"))
+        done.append(c.path)
+    for path, old in rows.items():
+        disk = _read(root / path)
+        if disk is not None and _sha(disk) == (old.quality or {}).get("generated_sha"):
+            write_text(root / path, old.quality["original_code"])  # the tests no longer need the addition
+        db.delete(old)
+        done.append(path)
+    db.flush()
+    return done
+
+
+def undo_change(db: Session, project: Project, script: Script) -> None:
+    """The person did not want this addition. The file goes back to its earlier text, unless it was edited since."""
+    target = workspace(project) / script.path
+    quality = dict(script.quality or {})
+    if _sha(_read(target) or "") != quality.get("generated_sha"):
+        raise ValueError("This file was edited after AutoQA Studio changed it, so it was not touched. Remove the marked block by hand.")
+    write_text(target, quality["original_code"])
+    script.code, script.quality = quality["original_code"], {**quality, "review": "undone"}
+    db.flush()
 
 
 def choose_version(db: Session, project: Project, script: Script, use: str) -> None:
@@ -252,6 +321,68 @@ def choose_version(db: Session, project: Project, script: Script, use: str) -> N
         quality.update({"edited": False, "generated_sha": _sha(new), "syntax": syntax_check(target, fp.data if fp else {})})
     script.quality = quality
     db.flush()
+
+
+EXISTING = {("playwright", "typescript"), ("playwright", "javascript"), ("playwright", "python"), ("playwright", "java"), ("selenium", "typescript"), ("selenium", "javascript"),
+            ("selenium", "python"), ("selenium", "java"), ("cypress", "typescript"), ("cypress", "javascript")}
+
+
+def is_our_framework(root: Path) -> bool:
+    """A repository that started from the built-in framework of this app."""
+    return (root / "FRAMEWORK_GUIDE.md").exists() and "AutoQA Studio" in (_read(root / "FRAMEWORK_GUIDE.md") or "")
+
+
+def _needs_network(files: list[GenFile]) -> bool:
+    """Generated tests that import the request-wait helper need it beside them."""
+    return any("network import" in f.code or "support/network'" in f.code or ".support.Network;" in f.code for f in files if f.kind == "web")
+
+
+def defect_notes(db: Session, project: Project) -> dict[str, list[str]]:
+    """Confirmed issues of the dev repo scan per test case. The test keeps the correct expected result and fails until the fix."""
+    out: dict[str, list[str]] = {}
+    for d in db.scalars(select(SuspectedDefect).where(SuspectedDefect.project_id == project.id, SuspectedDefect.source == "code_review", SuspectedDefect.status == "confirmed")):
+        title = re.sub(r"\s+", " ", d.title)[:160]
+        for key in d.test_case_keys or []:
+            out.setdefault(key, []).append(f"{d.key} {title}")
+    return out
+
+
+def note_defects(f: GenFile, known: dict[str, list[str]]) -> GenFile:
+    def add(m: re.Match) -> str:
+        return m.group(0) + "".join(f"{m.group(1)}{m.group(2)} Known issue: {text}. This test fails until it is fixed.\n" for text in known.get(m.group(3), []))
+
+    return replace(f, code=re.sub(r"(?m)^([ \t]+)(//|#) (TC-[\w-]+): .*\n", add, f.code))
+
+
+def _save_elements(project: Project, files: list[GenFile], pages: list[PageObject], repo: existing.Repo | None) -> None:
+    """What each locator variable stands for, so the run report can show its label and its locator."""
+    out: dict[str, dict] = {}
+    for po in pages:
+        cls = (re.search(r"class (\w+)", po.code or "") or ["", ""])[1]
+        pc = repo.match(po.name, po.elements) if repo else None
+        for f in _fields(po.elements):
+            loc = f.get("locator") or {}
+            about = {"label": str(f.get("label") or f.get("name") or "")[:120], "locator": f"{loc.get('strategy', 'css')}: {loc.get('value', '')}"[:300]}
+            names = {f["ident"], f["snake"], f["snake"].upper()}
+            if pc:
+                names |= {n for n, key in pc.members.items() if key == existing.element_key(f)}
+            for n in names:
+                out[f"{pc.name if pc else cls}.{n}"] = about
+            css = {"id": f"#{loc.get('value')}", "css": str(loc.get("value")), "name": f"[name=\"{loc.get('value')}\"]", "testid": f"[data-testid=\"{loc.get('value')}\"]"}.get(loc.get("strategy", ""))
+            if css:
+                out.setdefault(css, {**about, "name": f"{pc.name if pc else cls}.{f['ident']}"})
+    project.settings = {**(project.settings or {}), "element_map": out}
+
+
+def _finish_style(db: Session, project: Project, root: Path, profile: dict) -> str:
+    """Run the repository's own formatter on the files we wrote, then remember their final text."""
+    rows = [s for s in db.scalars(select(Script).where(Script.project_id == project.id, Script.kind != "changed")) if not (s.quality or {}).get("edited")]
+    used = standards_rules.run_formatter(root, [s.path for s in rows if s.path.endswith((".ts", ".js", ".py"))], profile.get("language") or "", run_process)
+    for s in rows if used else []:
+        text = _read(root / s.path)
+        if text is not None and text != s.code:
+            s.code, s.quality = text, {**(s.quality or {}), "generated_sha": _sha(text), "formatted_from": (s.quality or {}).get("generated_sha")}
+    return used
 
 
 def dry_run(root: Path, profile: dict) -> dict:
@@ -292,21 +423,36 @@ def generate(db: Session, project: Project, ai: AILayer, progress=lambda p, m=""
     root = workspace(project)
     qa_repo = db.scalar(select(Repository).where(Repository.project_id == project.id, Repository.role == "qa", Repository.status == "indexed"))
     files: list[GenFile] = []
-    std = fp.source == "wizard" and project.app_type in ("web", "both") and standard_supported(profile)
+    chosen = own_folder(project)
+    web = project.app_type in ("web", "both")
+    made_here = bool(chosen) and fp.source == "repo" and is_our_framework(root)
+    std = (fp.source == "wizard" or made_here) and web and standard_supported(profile)
+    repo: existing.Repo | None = None
+    rules = (((project.settings or {}).get("automation") or {}).get("rules") or {}) if chosen else {}
     if std:
         # The same standard framework as the Framework builder. Generated pages and tests plug into it.
         profile = prepare_profile(profile)
         envs = list(db.scalars(select(Environment).where(Environment.project_id == project.id)))
         base = project.app_url or next((e.base_url for e in envs if e.kind != "production" and e.base_url), "")
-        _reset_workspace_for_standard(root)
+        if chosen:
+            (root / ".autoqa-layout").write_text("standard\n")
+        else:
+            _reset_workspace_for_standard(root)
         files.extend(project_framework(profile, project.name, base))
     elif fp.source == "wizard":
         files.extend(scaffold(profile, project.name))
-    elif qa_repo:
-        # Existing framework: copy it into the workspace so new files sit beside it.
-        if not (root / ".specpilot-base").exists():
+    elif qa_repo or chosen:
+        # Existing framework. Without a chosen folder, copy it into the workspace so new files sit beside it.
+        if not chosen and not (root / ".specpilot-base").exists():
             shutil.copytree(qa_repo.local_path, root, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git", "node_modules", "target", "build"))
             (root / ".specpilot-base").write_text(qa_repo.url)
+        if web and (profile.get("tool"), profile.get("language")) in EXISTING:
+            own = {x.path: x.code for x in db.scalars(select(Script).where(Script.project_id == project.id))}
+            repo = existing.Repo(root, profile, own, rules.get("follow") or {})
+            profile = repo.profile
+        elif web and chosen:
+            raise ValueError(f"The automation repository uses {profile.get('tool') or 'a tool this app does not know'} with {profile.get('language') or 'an unknown language'}. AutoQA Studio can write Playwright, Selenium and Cypress tests in TypeScript, JavaScript, Python and Java.")
+    screens: list[tuple] = []
     pages: list[PageObject] = []
     if project.app_type in ("web", "both"):
         pages, note = ensure_exploration(db, project, ai, profile, progress)
@@ -316,6 +462,7 @@ def generate(db: Session, project: Project, ai: AILayer, progress=lambda p, m=""
         gen = page_object(po.name, po.url, po.elements, profile, setup=(po.checks or {}).get("setup"))
         po.path, po.code = gen.path, gen.code
         files.append(gen)
+        screens.append((gen, po.name, po.url, po.elements, (po.checks or {}).get("setup")))
     cases = [c for c in db.scalars(select(TestCase).where(TestCase.project_id == project.id)) if c.decision in ("Approve", "Modify") or c.status == "Approved"]
     if project.app_type in ("web", "both"):
         if not cases:
@@ -358,6 +505,7 @@ def generate(db: Session, project: Project, ai: AILayer, progress=lambda p, m=""
                     "framework": summary(profile),
                     "utilities": [{"name": u["name"], "methods": u["methods"][:15]} for u in profile.get("utilities", [])][:20],
                     "base_classes": [{"name": b["name"], "methods": b["methods"][:15]} for b in profile.get("base_classes", [])][:10],
+                    "coding_rules": rules.get("text", "")[:12000],
                     "page_object": po.code if po else "",
                     "test_cases": dicts,
                 }
@@ -389,11 +537,34 @@ def generate(db: Session, project: Project, ai: AILayer, progress=lambda p, m=""
         # Framework and project-layer files are ready as built. Generated pages and tests read values through the settings.
         files = [adapt(f, profile) if f.kind in ("page", "web", "api") else f for f in files]
         files += python_packages([f.path for f in files]) if profile.get("language") == "python" else []
+    known = defect_notes(db, project)
+    reused: dict = {}
+    if repo:
+        envs = list(db.scalars(select(Environment).where(Environment.project_id == project.id)))
+        base = project.app_url or next((e.base_url for e in envs if e.kind != "production" and e.base_url), "")
+        files, reused, browser = existing.fit(repo, files, screens, base)
+        profile.update(helper_dir=repo.helpers, browser_expr=browser, steps_module=repo.module("steps") if profile.get("language") == "python" else "")
+    elif web and not std:
+        files += [f for f in network_files(profile) if f.path not in {x.path for x in files}] if _needs_network(files) else []
+    files = record_steps(files, profile, reused)
+    if repo:
+        files = repo.finish(files)
+    if known:
+        files = [note_defects(f, known) if f.kind in ("web", "api") else f for f in files]
+    if std and profile.get("language") == "python":
+        files += python_packages([f.path for f in files if f.path.endswith("steps.py")])
+        files = list({f.path: f for f in files}.values())
+    _save_elements(project, files, pages, repo)
     progress(75, "Running quality gates")
-    # Every generated project gets the request-wait helper its tests import.
-    if not std and any("network import" in f.code or "support/network'" in f.code or ".support.Network;" in f.code for f in files if f.kind == "web"):
-        files += [f for f in network_files(profile) if f.path not in {x.path for x in files}]
-    saved = save_files(db, project, root, files, profile)
+    saved = save_files(db, project, root, files, profile, guard=bool(chosen))
+    changed = save_changes(db, project, root, repo.changes if repo else [], profile)
+    if repo:
+        ai.warnings.extend(repo.notes)
+        tool_used = _finish_style(db, project, root, profile)
+        if tool_used:
+            ai.warnings.append(f"The new files were formatted with {tool_used} from your repository.")
+    if changed and repo and repo.changes:
+        ai.warnings.append(f"{len(repo.changes)} existing file(s) got new locators or methods in a commented block. They are listed for your review after the run.")
     results = saved["checks"]
     if saved["waiting"]:
         ai.warnings.append(f"{len(saved['waiting'])} file(s) you changed by hand have a newer generated version. Your files were kept. Open the Scripts tab to compare and choose.")
@@ -403,7 +574,7 @@ def generate(db: Session, project: Project, ai: AILayer, progress=lambda p, m=""
     for s in db.scalars(select(Script).where(Script.project_id == project.id, Script.status == "draft")):
         s.quality = {**(s.quality or {}), "dry_run": {"ran": dr["ran"], "ok": dr["ok"]}}
     failed = [r for r in results if not r["ok"]]
-    return {"files": len(files), "workspace": str(root), "syntax_failures": len(failed), "dry_run": dr, "kept": saved["kept"], "waiting": saved["waiting"], "removed": saved["removed"],
+    return {"files": len(files), "workspace": str(root), "syntax_failures": len(failed), "dry_run": dr, "kept": saved["kept"], "waiting": saved["waiting"], "removed": saved["removed"], "changed": changed, "reused": repo.reused if repo else [], "present": saved["present"],
             "not_verified": sum(len(f.unverified) for f in files), "warnings": ai.warnings}
 
 
@@ -411,7 +582,7 @@ def zip_workspace(project: Project) -> Path:
     root = workspace(project)
     out = settings.data_dir / "exports" / f"project-{project.id}-tests"
     tmp = Path(tempfile.mkdtemp())
-    shutil.copytree(root, tmp / "tests", ignore=shutil.ignore_patterns("node_modules", "target", "build", ".specpilot-base", "test-results", "__pycache__"))
+    shutil.copytree(root, tmp / "tests", ignore=shutil.ignore_patterns("node_modules", "target", "build", ".specpilot-base", ".git", ".venv", ".autoqa", ".autoqa-layout", "test-results", "__pycache__"))
     archive = shutil.make_archive(str(out), "zip", tmp / "tests")
     shutil.rmtree(tmp, ignore_errors=True)
     return Path(archive)

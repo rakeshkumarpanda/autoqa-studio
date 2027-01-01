@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, P } from '../../api';
-import { Badge, Card, ErrorText, Field, Gate, useData } from '../../components';
+import { Badge, Card, ErrorText, Field, Gate, JobStatus, useData, useJob } from '../../components';
 import type { TabProps } from '../Project';
 
 export default function Framework({ project, reload }: TabProps) {
@@ -22,19 +22,30 @@ export default function Framework({ project, reload }: TabProps) {
     }
   };
   const d = fp?.data || {};
+  const own = ['repo', 'folder'].includes(project.state!.automation?.mode || '') && fp?.source === 'repo';
+  const rules = d.rules;
+  const { job, track } = useJob(refresh, { projectId: project.id, kind: 'framework_read' });
+  const again = async () => {
+    setErr('');
+    try {
+      track((await api.post(`${P(project.id)}/automation/read`)).job_id);
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
   return (
     <>
       <Gate name="G3 Framework confirmation" passed={project.state!.G3.passed}>
-        Confirm the framework AutoQA Studio will write code for. With a QA repo, the profile comes from analysing your existing framework. Without one, choose a new framework in the wizard.
+        Confirm the framework AutoQA Studio will write code for. With your own automation repository or folder, this is what was found in it. Without one, choose a new framework in the wizard.
       </Gate>
       <div style={{ height: 12 }} />
       {fp ? (
         <Card
-          title={`Framework profile (${fp.source === 'repo' ? 'from your QA repo' : 'new framework'})`}
+          title={`Framework profile (${fp.source === 'repo' ? 'read from your framework' : 'new framework'})`}
           actions={
             <>
               {fp.confirmed ? <Badge value="confirmed" /> : <button className="primary" onClick={confirm}>Confirm framework</button>}
-              <button onClick={() => setWiz(!wiz)}>{wiz ? 'Close wizard' : 'Choose a different framework'}</button>
+              {own ? <button onClick={again}>Read the framework again</button> : <button onClick={() => setWiz(!wiz)}>{wiz ? 'Close wizard' : 'Choose a different framework'}</button>}
             </>
           }
         >
@@ -71,7 +82,43 @@ export default function Framework({ project, reload }: TabProps) {
                 <dd>{d.utilities.map((b: any) => b.name).slice(0, 12).join(', ')}</dd>
               </>
             )}
+            {(d.page_objects || []).length > 0 && (
+              <>
+                <dt>Page objects found</dt>
+                <dd>
+                  {d.page_objects.length}: {d.page_objects.slice(0, 12).join(', ')}
+                </dd>
+              </>
+            )}
           </dl>
+          {own && rules && (
+            <>
+              <h4>Written coding rules</h4>
+              {rules.documents.length === 0 ? (
+                <p className="muted small">No written rules were found, so the style of the existing code is followed. You can add a document with "Add coding standards" on the Inputs tab, then read the framework again.</p>
+              ) : (
+                <p className="small">Read from: {rules.documents.join(', ')}</p>
+              )}
+              {rules.written.length > 0 && (
+                <ul className="small">
+                  {rules.written.map((r: any, i: number) => (
+                    <li key={i}>{r.rule}: {r.value} <span className="muted">({r.source})</span></li>
+                  ))}
+                </ul>
+              )}
+              {rules.differences.length > 0 && (
+                <div className="notice amber">
+                  <div>The existing code differs from the written rules here. New code follows the written rules.</div>
+                  <ul className="small">
+                    {rules.differences.map((r: any, i: number) => (
+                      <li key={i}>{r.rule}: the rule says {r.written}, the code uses {r.code} <span className="muted">({r.source})</span></li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </>
+          )}
+          {job && <JobStatus job={job} />}
           <ErrorText text={err} />
           {fp.source !== 'repo' && <p className="muted small">New frameworks include a STANDARDS.md guide, a sign-in helper, OTP providers (manual, TOTP, mailbox) and JUnit XML reporting.</p>}
         </Card>
