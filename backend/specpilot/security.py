@@ -100,6 +100,14 @@ def mask(text: str) -> str:
     return text
 
 
+def mask_secrets(text: str) -> str:
+    """Hide credentials and card numbers, but keep made up emails and phone numbers. They are what a tester reads in a report."""
+    for pattern, repl in _MASKS:
+        if text and repl not in ("[EMAIL]", "[PHONE]"):
+            text = pattern.sub(repl, text)
+    return text
+
+
 def mask_known(text: str, values: list[str]) -> str:
     """Mask exact secret values (for example a typed password) wherever they appear."""
     for value in values:

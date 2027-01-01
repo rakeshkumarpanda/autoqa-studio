@@ -65,6 +65,7 @@ class JobContext:
     def __init__(self, job_id: int):
         self.job_id = job_id
         self.undo: list[Callable[[], None]] = []  # steps that undo work outside the database (files, runs)
+        self.kept = ""  # what was finished before a cancel and stays, in a sentence for the person
 
     def on_cancel(self, fn: Callable[[], None]) -> None:
         self.undo.append(fn)
@@ -144,7 +145,7 @@ def _finish_cancelled(ctx: JobContext) -> None:
     with session_scope() as db:
         job = db.get(Job, ctx.job_id)
         job.status = "cancelled"
-        job.message = "Cancelled. Everything this task changed was undone." + (f" Some files could not be restored: {'; '.join(problems)}" if problems else "")
+        job.message = (f"Cancelled. {ctx.kept}" if ctx.kept else "Cancelled. Everything this task changed was undone.") + (f" Some files could not be restored: {'; '.join(problems)}" if problems else "")
         job.finished_at = now()
         from .audit import record
 

@@ -2,15 +2,16 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api, Project, ProjectOverview } from '../api';
 import { Badge, Card, Empty, ErrorText, Field, useData } from '../components';
+import { EMPTY_SETUP, Setup, SetupForm, setupBody, setupProblem } from './AutomationSetup';
 import { DeleteProjectButtons } from './DeleteProject';
 
-const STEPS = ['Project', 'Application', 'Review'];
+const STEPS = ['Project', 'Application', 'Automation framework', 'Review'];
 
 function nextStep(o?: ProjectOverview): { text: string; to: string } {
   if (!o || (o.screens === 0 && o.requirements === 0)) return { text: 'Generate test cases', to: 'inputs' };
   if (o.test_cases === 0) return { text: 'Generate test cases', to: 'inputs' };
   if (o.approved_cases === 0) return { text: 'Review and approve test cases', to: 'test-cases' };
-  if (!o.last_run) return { text: 'Generate scripts and run them', to: 'scripts' };
+  if (!o.last_run) return { text: 'Start automation', to: 'automation' };
   return { text: 'See the latest run', to: 'runs' };
 }
 
@@ -123,6 +124,8 @@ function NewProject({ onCancel, onCreated }: { onCancel: () => void; onCreated: 
   const nav = useNavigate();
   const [step, setStep] = useState(0);
   const [f, setF] = useState({ name: '', description: '', client: '', product: '', domain: 'insurance', app_type: 'web', app_url: '' });
+  const [auto, setAuto] = useState<Setup>(EMPTY_SETUP);
+  const [made, setMade] = useState<Project | null>(null);
   const [err, setErr] = useState('');
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
 
@@ -132,6 +135,7 @@ function NewProject({ onCancel, onCreated }: { onCancel: () => void; onCreated: 
     if (s === 1 && f.app_type !== 'api' && !f.app_url.trim()) return 'Enter the URL of the test environment for web testing.';
     if (s === 1 && f.app_url && !/^https?:\/\/[^\s]+$/i.test(f.app_url.trim())) return 'The URL must start with http:// or https://';
     if (s === 1 && /:\/\/(www\.|prod\.|production\.)/i.test(f.app_url)) return 'This looks like a production address. AutoQA Studio only explores test, QA or staging environments.';
+    if (s === 2) return setupProblem(auto);
     return '';
   };
   const next = () => {
@@ -141,8 +145,17 @@ function NewProject({ onCancel, onCreated }: { onCancel: () => void; onCreated: 
   };
   const create = async () => {
     try {
-      const p = await api.post<Project>('/api/projects', { ...f, name: f.name.trim(), app_url: f.app_url.trim() });
+      // When only the automation framework is refused, the project exists already and is not created twice.
+      const p = made || (await api.post<Project>('/api/projects', { ...f, name: f.name.trim(), app_url: f.app_url.trim() }));
+      setMade(p);
       onCreated();
+      if (auto.mode) {
+        const r = await api.post(`/api/projects/${p.id}/automation`, setupBody(auto));
+        if (r.needs_git) {
+          setErr(`${r.message} Tick the box to allow it.`);
+          return setStep(2);
+        }
+      }
       nav(`/projects/${p.id}/inputs`);
     } catch (e) {
       setErr((e as Error).message);
@@ -201,6 +214,17 @@ function NewProject({ onCancel, onCreated }: { onCancel: () => void; onCreated: 
         </div>
       )}
       {step === 2 && (
+        <>
+          <p className="muted small">Do you already have an automation framework? Give its repository link or its folder, and AutoQA Studio reads it and follows its style. You can also leave this open and choose later on the Inputs tab.</p>
+          <SetupForm value={auto} onChange={setAuto} project={f.name.trim()} />
+          {auto.mode && (
+            <button type="button" className="link" onClick={() => setAuto(EMPTY_SETUP)}>
+              Choose later
+            </button>
+          )}
+        </>
+      )}
+      {step === 3 && (
         <dl className="kv">
           <dt>Name</dt>
           <dd>{f.name}</dd>
@@ -216,18 +240,26 @@ function NewProject({ onCancel, onCreated }: { onCancel: () => void; onCreated: 
               <dd>{f.app_url}</dd>
             </>
           )}
+          <dt>Automation framework</dt>
+          <dd>{auto.mode === 'repo' ? auto.url : auto.mode === 'folder' ? auto.path : auto.mode === 'new' ? `New framework in ${setupBody(auto).path}` : 'Choose later'}</dd>
+          {auto.mode && (
+            <>
+              <dt>Branch for the scripts</dt>
+              <dd>{auto.branch || 'No name yet'}</dd>
+            </>
+          )}
         </dl>
       )}
       <ErrorText text={err} />
       <div className="row" style={{ marginTop: 12 }}>
-        {step > 0 && <button onClick={() => setStep(step - 1)}>Back</button>}
+        {step > 0 && !(made && step < 3) && <button onClick={() => setStep(step - 1)}>Back</button>}
         {step < STEPS.length - 1 ? (
           <button className="primary" onClick={next}>
             Next
           </button>
         ) : (
           <button className="primary" onClick={create}>
-            Create project
+            {made ? 'Save the automation framework' : 'Create project'}
           </button>
         )}
       </div>

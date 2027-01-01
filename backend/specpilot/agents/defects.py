@@ -72,7 +72,7 @@ class Register:
             self._note(d, "Found")
         else:
             d.match_key = match_key[:300]
-            for k in ("file", "line", "evidence"):
+            for k in ("file", "line", "evidence", "test_case_keys"):
                 if k in fields:
                     setattr(d, k, fields[k])
             if d.status == "fixed":

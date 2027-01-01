@@ -9,6 +9,7 @@ import CodeReview from './project/CodeReview';
 import TestCases from './project/TestCases';
 import Framework from './project/Framework';
 import Explore from './project/Explore';
+import Automation from './project/Automation';
 import Scripts from './project/Scripts';
 import Runs from './project/Runs';
 import Reports from './project/Reports';
@@ -28,6 +29,7 @@ const TABS: [string, string][] = [
   ['test-cases', 'Test cases (G2)'],
   ['framework', 'Framework (G3)'],
   ['explore', 'Exploration'],
+  ['automation', 'Automation'],
   ['scripts', 'Scripts (G4)'],
   ['runs', 'Runs (G5)'],
   ['reports', 'Reports'],
@@ -70,6 +72,7 @@ export default function ProjectPage() {
         <Route path="test-cases" element={<TestCases {...props} />} />
         <Route path="framework" element={<Framework {...props} />} />
         <Route path="explore" element={<Explore {...props} />} />
+        <Route path="automation" element={<Automation {...props} />} />
         <Route path="scripts" element={<Scripts {...props} />} />
         <Route path="runs" element={<Runs {...props} />} />
         <Route path="reports" element={<Reports {...props} />} />

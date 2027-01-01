@@ -6,12 +6,13 @@ AutoQA Studio turns requirement documents and source code into reviewed test cas
 
 | Step | What happens | Gate |
 | --- | --- | --- |
-| Inputs | Upload BRDs, rate tables, Postman collections and your Excel template. Connect the dev repo and the QA framework repo. Add test environments and test accounts. | |
+| Inputs | Upload BRDs, rate tables, coding standards, Postman collections and your Excel template. Connect the dev repo. Choose the automation framework: a repository link, a folder on this computer, or a new framework. Add test environments and test accounts. | |
 | Requirements | Extract requirements, business rules and pricing rules from documents, or derive them from code (labelled DERIVED). Export as Word or Excel. | G1 |
 | Code review | List suspected defects: calculation differences against approved pricing rules, missing validation and OWASP findings. | |
 | Test design | Equivalence partitioning, boundary values, decision tables, state transitions, pricing (the rate manual is the oracle) and security, usability, accessibility, compatibility, performance and data integrity checks. Excel review round trip. | G2 |
 | Framework | Analyse your existing framework, or choose a new one in the wizard (Selenium, Playwright or Cypress with Java, Python, JavaScript or TypeScript, or API only). | G3 |
 | Exploration | A real browser signs in, records each screen, ranks locators and captures API calls. Test environments only. | |
+| Automation | Dev repo scan against the approved test cases, your decision on each issue, then the branch, the scripts, the run and a check for flaky tests. It stops with an execution report. You review and push. | |
 | Scripts | Page objects and tests in your framework's style, quality gates, download or pull request. | G4 |
 | Runs | Runs the suite, reruns only the failed tests to find flaky ones and classifies every failure. Test cases without a provable result are listed as Not verified. Each product defect has one record that turns to fixed or reopened in later runs. | G5 |
 | Reports | Coverage and traceability, run results, defects and AI usage as HTML, Excel and PDF. | |
@@ -92,6 +93,16 @@ Each task (document extraction, test design, triage and so on) can use its own m
 - OTPs come from a TOTP secret, a test mailbox, or a secure prompt in the app. They are never stored.
 - Secrets are encrypted at rest, masked in logs, screenshots and Postman imports, and read from environment variables in generated code.
 - Fixes for test-side failures may change locators only. Expected results and assertions are never changed or removed to make a test pass.
+
+## From test cases to a pushed branch
+
+1. Documents create the test cases. Without documents, the app URL does. Without both, the dev repo does.
+2. When every test case has a decision, the dev repo is scanned against the approved ones. Confirm or reject each issue. There is no scan when the test cases came from the dev repo itself.
+3. The branch you named is created on this computer, and the scripts are written in it. In an existing framework, page objects and utilities are reused, and additions to existing files are marked with a comment. Written coding rules win over the style of the code.
+4. The tests run. Failures are repeated, and the whole suite runs once more at the end to find tests that pass only sometimes.
+5. The execution report shows, for each test case, the steps (locator variable, action, value), the checks, the logs and the last page. Review it, then push with the button. AutoQA Studio never pushes by itself.
+
+AutoQA Studio stops and touches nothing when the folder has changes that are not committed. It asks before it sets up Git in a folder. In Docker, only folders mounted into the container can be chosen.
 
 ## Generated frameworks
 

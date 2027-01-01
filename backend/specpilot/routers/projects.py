@@ -168,7 +168,7 @@ def delete_project(project_id: int, db: Session = Depends(get_db)):
                   m.ReviewImport, m.AICallLog, m.Budget, m.TaskModelSetting, m.Job, m.Secret, m.Environment, m.Document, m.Repository, m.AuditEvent):
         db.query(model).filter(model.project_id == p.id).delete(synchronize_session=False)
     db.delete(p)
-    for sub in ("uploads", "repos", "workspaces", "artifacts"):
+    for sub in ("uploads", "repos", "workspaces", "artifacts", "automation"):
         shutil.rmtree(settings.data_dir / sub / f"project-{project_id}", ignore_errors=True)
     shutil.rmtree(settings.data_dir / "workspaces" / f"pr-{project_id}", ignore_errors=True)
     record(db, "project_deleted", None, deleted_project_id=project_id, name=name)
@@ -213,7 +213,12 @@ def state(db: Session, p: Project) -> dict:
         errors.append("API testing needs a Postman collection.")
     if p.app_url and not envs:
         errors.append("Add the app URL's environment to the allowlist (test, QA or staging).")
+    from ..agents import automation, scan
+
+    auto = automation.config(p)
     return {
+        "scan": scan.state(db, p),
+        "automation": {k: auto.get(k) for k in ("mode", "branch", "phase", "stable", "run_id")},
         "inputs": {"documents": docs, "dev_repo": bool(dev), "dev_repo_status": dev.status if dev else "", "qa_repo": bool(qa), "qa_repo_status": qa.status if qa else "", "postman": postman, "environments": envs, "explored_pages": explored, "ok": inputs_ok, "errors": errors},
         "G1": {"total": req_total, "approved": req_approved, "pending": req_draft, "derived_pending": derived_draft, "passed": req_approved > 0 and derived_draft == 0},
         "G2": {"total": tc_total, "decided": tc_decided, "approved": tc_approved, "passed": tc_total > 0 and tc_decided == tc_total and tc_approved > 0},
@@ -242,7 +247,7 @@ def list_documents(project_id: int, db: Session = Depends(get_db)):
 @router.post("/{project_id}/documents")
 async def upload_documents(project_id: int, files: list[UploadFile] = File(...), role: str = Form("requirements"), db: Session = Depends(get_db)):
     p = project_or_404(db, project_id)
-    if role not in ("requirements", "rate_table", "postman", "postman_env", "template"):
+    if role not in ("requirements", "rate_table", "postman", "postman_env", "template", "coding_rules"):
         raise HTTPException(400, "Unknown document role")
     folder = settings.data_dir / "uploads" / f"project-{p.id}"
     folder.mkdir(parents=True, exist_ok=True)
@@ -253,7 +258,7 @@ async def upload_documents(project_id: int, files: list[UploadFile] = File(...),
             raise HTTPException(400, f"{name}: Postman files must be JSON")
         if role == "template" and not name.lower().endswith((".xlsx", ".xlsm")):
             raise HTTPException(400, f"{name}: the template must be an Excel file")
-        if role in ("requirements", "rate_table") and not kind_for(name):
+        if role in ("requirements", "rate_table", "coding_rules") and not kind_for(name):
             raise HTTPException(400, f"{name}: unsupported type. Use PDF, DOCX, XLSX, MD or TXT.")
         dest = folder / f"{len(list(folder.iterdir())) + 1:03d}-{name}"
         with dest.open("wb") as out:
@@ -261,7 +266,7 @@ async def upload_documents(project_id: int, files: list[UploadFile] = File(...),
         sections: list = []
         kind = kind_for(name) or "json"
         try:
-            if role in ("requirements", "rate_table"):
+            if role in ("requirements", "rate_table", "coding_rules"):
                 kind, sections = parse_document(dest)
             elif role == "postman":
                 coll = load_collection(dest)

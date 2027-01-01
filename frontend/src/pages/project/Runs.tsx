@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { api, P } from '../../api';
 import { Badge, Card, Empty, Field, Gate, JobButton, useData } from '../../components';
 import type { TabProps } from '../Project';
+import StepDetail from './StepTable';
 
 export default function Runs({ project, reload }: TabProps) {
   const { data: runs, reload: reloadRuns } = useData<any[]>(`${P(project.id)}/runs`);
@@ -101,6 +102,9 @@ function RunDetail({ projectId, runId, onChange }: { projectId: number; runId: n
         <>
           <a href={`${P(projectId)}/reports/html?run_id=${run.id}`} target="_blank" rel="noreferrer">
             <button className="small">HTML report</button>
+          </a>
+          <a href={`${P(projectId)}/runs/${run.id}/report`} target="_blank" rel="noreferrer">
+            <button className="small primary">Execution report</button>
           </a>
           <a href={`${P(projectId)}/reports/xlsx?run_id=${run.id}`}>
             <button className="small">Excel</button>
@@ -218,10 +222,10 @@ function RunDetail({ projectId, runId, onChange }: { projectId: number; runId: n
                       )}
                     </td>
                   </tr>
-                  {open === r.id && r.message && (
+                  {open === r.id && (
                     <tr>
                       <td colSpan={5}>
-                        <pre>{r.message}</pre>
+                        <StepDetail projectId={projectId} result={r} />
                       </td>
                     </tr>
                   )}
